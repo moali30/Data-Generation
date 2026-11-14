@@ -1,10 +1,15 @@
 <div dir="rtl" align="right">
 
-## محرك محاكاة بيانات النمذجة بالمعادلات البنائية — الإصدار 1.7.0
+## محرك محاكاة بيانات النمذجة بالمعادلات البنائية — الإصدار 1.7.1
 
 ملف تنفيذي واحد لويندوز 64-بت. **لا يحتاج تثبيت Python ولا أي تبعيات** — نزّله وشغّله.
 
-### الجديد في 1.7.0
+### الجديد في 1.7.1
+
+- المحاكاة بقت أسرع بكتير: النموذج المعقّد في الأمثلة («نموذج واقعي معقّد») كان بياخد حوالي 11 دقيقة، دلوقتي أقل من دقيقة (المعايرة من 567 ثانية لـ 36، وتحليل القوة من 96 ثانية لـ 4). النماذج العادية بقت أسرع من 7 لـ 10 مرات.
+- البيانات اللي بتطلع هي هي بالظبط: نفس العينة، ونفس السحبات اللي البرنامج بيقبلها، ونفس جدول الدلالة ونفس RMSEA. التغيير كله في طريقة تقدير النموذج، مش في توليد البيانات.
+- السبب: خوارزمية التقدير كانت بتحسب اتجاه التحسين بالتقريب العددي، فكل خطوة كانت بتكلّف عشرات الحسابات، ولما تتعطل كانت بتلجأ لخوارزميات أبطأ بكتير. دلوقتي بتحسبه بالمعادلة الدقيقة، وبتكمّل الحل بطريقة فيشر (Fisher scoring) المعروفة في برامج النمذجة البنائية.
+- التقدير بقى أدق كمان في النماذج الصعبة: في النموذج المعقّد كان أحيانًا بيقف قبل أفضل حل. مثلًا في تقدير DWLS كانت تشبعات «المعايير الذاتية» بتطلع بالسالب والمسار من المعايير للنية −0.12، ودلوقتي بتطلع موجبة والمسار +0.12 زي الخطة، وبمطابقة أفضل. في النماذج العادية الفرق في التقديرات أقل من جزء من مليون.
 
 - مستجيبون غير مبالين في ملف البيانات، زي أي استبيان إلكتروني حقيقي. الافتراضي 5% من الاستجابات، بمزيج واقعي: ناس بتكرر نفس الإجابة في كل الأسئلة (غالبًا المحايد أو الموافق مش "غير موافق بشدة")، وناس بتقرا أول الاستبيان وبعدين تكرر نفس الإجابة للباقي، وناس بتجاوب عشوائي.
 - بيتضافوا فوق حجم العينة ومتوزعين في صفوف عشوائية في الملف: لو العينة 400، الملف فيه 421 صف، والـ 21 الزيادة هما اللي الباحث بيحذفهم في فحص البيانات. كل الأهداف (المسارات والدلالة والمطابقة) بتتحقق على الـ 400 بعد الحذف، والعينة نفسها بتطلع زي ما كانت بالظبط.
@@ -121,11 +126,16 @@
 
 ---
 
-## SEM Data Simulation Engine — v1.7.0
+## SEM Data Simulation Engine — v1.7.1
 
 A single-file Windows 64-bit executable. **No Python installation, no dependencies** — download and run.
 
-### What's new in 1.7.0
+### What's new in 1.7.1
+
+- Simulation is much faster. The complex example ("Complex realistic model") used to take about 11 minutes and now takes under one (calibration 567 s to 36 s, power analysis 96 s to 4 s). Ordinary models run 7 to 10 times faster.
+- The generated data is exactly the same: the same sample, the same accepted draws, the same significance table and the same RMSEA. Only the way the model is estimated changed, not the way data is generated.
+- Why: the estimator found its search direction by numerical approximation, so every step cost dozens of evaluations, and when it stalled it fell back on much slower methods. It now uses the exact gradient, and finishes with Fisher scoring, the standard method in SEM software.
+- Estimates are also more accurate on hard models: on the complex model the old estimator sometimes stopped short of the best solution. With DWLS, for example, the Subjective-norms loadings came out negative and the norms-to-intention path was -0.12; they are now positive and the path is +0.12, as planned, with a better fit. On ordinary models the estimates differ by less than one part in a million.
 
 - The data file now holds careless respondents, as every online survey does. By default they are 5% of the responses, in a realistic mix: some give the same answer to every question (mostly the neutral or an agreeing option, rarely "strongly disagree"), some read the first part and then repeat one answer for the rest, and some answer at random.
 - They come on top of the sample, at random rows of the file: a sample of 400 gives a file of 421 rows, and the 21 extra are the ones a researcher removes when screening the data. Every target (paths, significance, fit) holds on the 400 that remain, and the sample itself is exactly what it would have been without them.

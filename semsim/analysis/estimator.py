@@ -424,6 +424,74 @@ class _FreeParameter:
 
 
 @dataclass
+class _ParameterIndex:
+    """Where every free parameter and fixed marker sits, as index arrays.
+
+    Rebuilding the four model matrices one parameter at a time in Python is
+    the single largest cost of an optimiser call, because the matrices are
+    rebuilt for every evaluation of the discrepancy.  Index arrays let numpy
+    fill each matrix in one assignment.  Each triple is ``(row, column,
+    position-in-theta)``; for the fixed entries the third array holds the
+    fixed value instead.
+    """
+
+    q: int
+    lambda_fixed: Tuple[np.ndarray, np.ndarray, np.ndarray]
+    b_fixed: Tuple[np.ndarray, np.ndarray, np.ndarray]
+    loading: Tuple[np.ndarray, np.ndarray, np.ndarray]
+    path: Tuple[np.ndarray, np.ndarray, np.ndarray]
+    latent_variance: Tuple[np.ndarray, np.ndarray, np.ndarray]
+    latent_covariance: Tuple[np.ndarray, np.ndarray, np.ndarray]
+    residual_variance: Tuple[np.ndarray, np.ndarray, np.ndarray]
+    residual_covariance: Tuple[np.ndarray, np.ndarray, np.ndarray]
+    lower: np.ndarray
+
+
+def _triple(rows: List[int], cols: List[int], third: List[float],
+            third_dtype: Any = int
+            ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return (np.asarray(rows, dtype=int), np.asarray(cols, dtype=int),
+            np.asarray(third, dtype=third_dtype))
+
+
+def _parameter_index(par: "_Parameterisation") -> _ParameterIndex:
+    """Collect the index arrays behind :meth:`_Parameterisation.matrices`."""
+    groups: Dict[str, Tuple[List[int], List[int], List[int]]] = {
+        kind: ([], [], []) for kind in (
+            KIND_LOADING, KIND_PATH, KIND_LATENT_VARIANCE,
+            KIND_LATENT_COVARIANCE, KIND_RESIDUAL_VARIANCE,
+            KIND_RESIDUAL_COVARIANCE)}
+    lower = np.full(len(par.parameters), -np.inf, dtype=float)
+    for k, prm in enumerate(par.parameters):
+        kind = KIND_PATH if prm.kind == KIND_SECOND_ORDER else prm.kind
+        rows, cols, positions = groups[kind]
+        rows.append(int(prm.i))
+        # A variance sits on the diagonal whatever ``j`` holds.
+        cols.append(int(prm.i) if kind in _VARIANCE_KINDS else int(prm.j))
+        positions.append(k)
+        if prm.kind in _VARIANCE_KINDS:
+            lower[k] = VARIANCE_FLOOR
+    lam_fixed = list(par.lambda_fixed.items())
+    b_fixed = list(par.b_fixed.items())
+    return _ParameterIndex(
+        q=len(par.parameters),
+        lambda_fixed=_triple([j for (j, _f), _v in lam_fixed],
+                             [f for (_j, f), _v in lam_fixed],
+                             [v for _key, v in lam_fixed], float),
+        b_fixed=_triple([i for (i, _k), _v in b_fixed],
+                        [k for (_i, k), _v in b_fixed],
+                        [v for _key, v in b_fixed], float),
+        loading=_triple(*groups[KIND_LOADING]),
+        path=_triple(*groups[KIND_PATH]),
+        latent_variance=_triple(*groups[KIND_LATENT_VARIANCE]),
+        latent_covariance=_triple(*groups[KIND_LATENT_COVARIANCE]),
+        residual_variance=_triple(*groups[KIND_RESIDUAL_VARIANCE]),
+        residual_covariance=_triple(*groups[KIND_RESIDUAL_COVARIANCE]),
+        lower=lower,
+    )
+
+
+@dataclass
 class _Parameterisation:
     """The marker-variable parameterisation of a compiled model.
 
@@ -440,6 +508,20 @@ class _Parameterisation:
     endogenous: np.ndarray
     p: int
     m: int
+    _index_cache: Optional[_ParameterIndex] = field(
+        default=None, init=False, repr=False, compare=False)
+
+    def index(self) -> _ParameterIndex:
+        """The index arrays, built on first use."""
+        cached = self._index_cache
+        if cached is None or cached.q != len(self.parameters):
+            cached = _parameter_index(self)
+            self._index_cache = cached
+        return cached
+
+    def lower_bounds(self) -> np.ndarray:
+        """:meth:`bounds` as an array, ``-inf`` where there is no bound."""
+        return self.index().lower.copy()
 
     # -- sizes ------------------------------------------------------------- #
 
@@ -482,29 +564,36 @@ class _Parameterisation:
 
     def matrices(self, theta: np.ndarray) -> Tuple[np.ndarray, np.ndarray,
                                                    np.ndarray, np.ndarray]:
-        """Rebuild ``(Lambda, B, Psi, Theta)`` from a parameter vector."""
+        """Rebuild ``(Lambda, B, Psi, Theta)`` from a parameter vector.
+
+        Every free entry has its own cell (the patterns are sets), so filling
+        the matrices with index arrays gives exactly the values a loop over
+        the parameters would.
+        """
+        idx = self.index()
+        x = np.asarray(theta, dtype=float)
         Lambda = np.zeros((self.p, self.m), dtype=float)
         B = np.zeros((self.m, self.m), dtype=float)
         Psi = np.zeros((self.m, self.m), dtype=float)
         Theta = np.zeros((self.p, self.p), dtype=float)
-        for (j, f), value in self.lambda_fixed.items():
-            Lambda[j, f] = value
-        for (i, k), value in self.b_fixed.items():
-            B[i, k] = value
-        for idx, prm in enumerate(self.parameters):
-            value = float(theta[idx])
-            if prm.kind == KIND_LOADING:
-                Lambda[prm.i, prm.j] = value
-            elif prm.kind in (KIND_PATH, KIND_SECOND_ORDER):
-                B[prm.i, prm.j] = value
-            elif prm.kind == KIND_LATENT_VARIANCE:
-                Psi[prm.i, prm.i] = value
-            elif prm.kind == KIND_LATENT_COVARIANCE:
-                Psi[prm.i, prm.j] = Psi[prm.j, prm.i] = value
-            elif prm.kind == KIND_RESIDUAL_VARIANCE:
-                Theta[prm.i, prm.i] = value
-            elif prm.kind == KIND_RESIDUAL_COVARIANCE:
-                Theta[prm.i, prm.j] = Theta[prm.j, prm.i] = value
+        rows, cols, values = idx.lambda_fixed
+        Lambda[rows, cols] = values
+        rows, cols, values = idx.b_fixed
+        B[rows, cols] = values
+        rows, cols, k = idx.loading
+        Lambda[rows, cols] = x[k]
+        rows, cols, k = idx.path
+        B[rows, cols] = x[k]
+        rows, _cols, k = idx.latent_variance
+        Psi[rows, rows] = x[k]
+        rows, cols, k = idx.latent_covariance
+        Psi[rows, cols] = x[k]
+        Psi[cols, rows] = x[k]
+        rows, _cols, k = idx.residual_variance
+        Theta[rows, rows] = x[k]
+        rows, cols, k = idx.residual_covariance
+        Theta[rows, cols] = x[k]
+        Theta[cols, rows] = x[k]
         return Lambda, B, Psi, Theta
 
     def phi(self, B: np.ndarray, Psi: np.ndarray) -> Optional[np.ndarray]:
@@ -1064,6 +1153,150 @@ class _Problem:
         return ml_discrepancy(self.sample_cov, sigma,
                               logdet_sample=self.logdet_sample)
 
+    def evaluate(self, theta: np.ndarray, *, gradient: bool = True,
+                 hessian: bool = False
+                 ) -> Optional[Tuple[float, Optional[np.ndarray],
+                                     Optional[np.ndarray]]]:
+        """Discrepancy, its exact gradient and, optionally, its curvature.
+
+        The value is computed with the same operations as :meth:`value`.  The
+        gradient is analytic: with ``G = dF / dSigma``, every free parameter
+        moves ``Sigma`` by a symmetric rank-two matrix
+        ``dSigma_k = u_k v_k' + v_k u_k'``, so ``dF / dtheta_k = 2 u_k' G v_k``.
+        The curvature is the Gauss-Newton matrix -- for maximum likelihood the
+        expected (Fisher) information ``tr(Sigma^-1 dSigma_k Sigma^-1
+        dSigma_l)`` -- which is what Fisher scoring steps with.
+
+        Callers wrap this in :func:`_quiet`; the optimiser probes inadmissible
+        points on purpose.
+
+        Parameters
+        ----------
+        theta : numpy.ndarray
+            Parameter vector.
+        gradient : bool, default True
+            Return the gradient; without it only the value is computed, which
+            is :meth:`value` without its per-call warning guards.
+        hessian : bool, default False
+            Also return the ``(q, q)`` curvature matrix (implies ``gradient``).
+
+        Returns
+        -------
+        (float, numpy.ndarray or None, numpy.ndarray or None) or None
+            ``None`` exactly where :meth:`value` is ``+inf``.
+
+        References
+        ----------
+        Lee, S.-Y., & Jennrich, R. I. (1979). A study of algorithms for
+            covariance structure analysis with specific comparisons using
+            factor analysis. *Psychometrika*, 44(1), 99-113.
+        Neudecker, H., & Satorra, A. (1991). Linear structural relations:
+            gradient and Hessian of the fitting function. *Statistics &
+            Probability Letters*, 11(1), 57-61.
+        """
+        par = self.par
+        idx = par.index()
+        Lambda, B, Psi, Theta = par.matrices(theta)
+        try:
+            A = np.linalg.inv(np.eye(par.m) - B)
+        except np.linalg.LinAlgError:
+            return None
+        if not np.all(np.isfinite(A)):
+            return None
+        Phi = _symmetrise(A @ Psi @ A.T)
+        sigma = _symmetrise(Lambda @ Phi @ Lambda.T + Theta)
+        if not np.all(np.isfinite(sigma)):
+            return None
+        logdet_sigma, chol = _logdet_cholesky(sigma)
+        if chol is None:
+            return None
+
+        S = self.sample_cov
+        weight_inv: Optional[np.ndarray] = None
+        if not (gradient or hessian):
+            if self.kind is EstimatorKind.ULS:
+                residual = np.asarray(S, dtype=float) - sigma
+                value = 0.5 * float(np.sum(residual * residual))
+            elif self.kind is EstimatorKind.DWLS:
+                residual = vech(S) - vech(sigma)
+                value = float(np.sum(residual * residual
+                                     / np.asarray(self.weights, dtype=float)))
+            else:
+                trace = float(np.trace(_sla.cho_solve((chol, True), S,
+                                                      check_finite=False)))
+                value = (logdet_sigma + trace - float(self.logdet_sample)
+                         - par.p)
+            return (value, None, None) if np.isfinite(value) else None
+        if self.kind is EstimatorKind.ULS:
+            residual = np.asarray(S, dtype=float) - sigma
+            value = 0.5 * float(np.sum(residual * residual))
+            G = -residual
+        elif self.kind is EstimatorKind.DWLS:
+            rows, cols = _vech_indices(par.p)
+            residual = vech(S) - vech(sigma)
+            value = float(np.sum(residual * residual
+                                 / np.asarray(self.weights, dtype=float)))
+            half = -residual / np.asarray(self.weights, dtype=float)
+            G = np.zeros((par.p, par.p), dtype=float)
+            G[rows, cols] = half
+            G[cols, rows] = half
+            G[np.diag_indices(par.p)] *= 2.0
+        else:
+            solved = _sla.cho_solve((chol, True), S, check_finite=False)
+            value = (logdet_sigma + float(np.trace(solved))
+                     - float(self.logdet_sample) - par.p)
+            weight_inv = _sla.cho_solve((chol, True), np.eye(par.p),
+                                        check_finite=False)
+            G = _symmetrise(weight_inv - solved @ weight_inv)
+        if not np.isfinite(value):
+            return None
+
+        # dSigma_k = u_k v_k' + v_k u_k', column k of U and V.
+        U = np.zeros((par.p, par.q), dtype=float)
+        V = np.zeros((par.p, par.q), dtype=float)
+        LA = Lambda @ A
+        LP = Lambda @ Phi
+        rows, cols, k = idx.loading
+        U[rows, k] = 1.0
+        V[:, k] = LP[:, cols]
+        rows, cols, k = idx.path
+        U[:, k] = LA[:, rows]
+        V[:, k] = LP[:, cols]
+        rows, _cols, k = idx.latent_variance
+        U[:, k] = LA[:, rows]
+        V[:, k] = 0.5 * LA[:, rows]
+        rows, cols, k = idx.latent_covariance
+        U[:, k] = LA[:, rows]
+        V[:, k] = LA[:, cols]
+        rows, _cols, k = idx.residual_variance
+        U[rows, k] = 1.0
+        V[rows, k] = 0.5
+        rows, cols, k = idx.residual_covariance
+        U[rows, k] = 1.0
+        V[cols, k] = 1.0
+
+        slope = 2.0 * np.einsum("ik,ik->k", U, G @ V)
+        if not np.all(np.isfinite(slope)):
+            return None
+        if not hessian:
+            return value, slope, None
+
+        if self.kind is EstimatorKind.DWLS:
+            rows, cols = _vech_indices(par.p)
+            delta = U[rows] * V[cols] + V[rows] * U[cols]
+            curvature = 2.0 * (delta.T @ (delta / np.asarray(
+                self.weights, dtype=float)[:, None]))
+        else:
+            # tr(W dSigma_k W dSigma_l) for W = Sigma^-1 (ML) or I (ULS),
+            # expanded over the rank-two factors.
+            WU = U if weight_inv is None else weight_inv @ U
+            WV = V if weight_inv is None else weight_inv @ V
+            P = U.T @ WU
+            Q = V.T @ WV
+            R = U.T @ WV
+            curvature = 2.0 * (R * R.T + P * Q)
+        return value, slope, _symmetrise(curvature)
+
 
 #: Finite stand-in for an inadmissible point.  L-BFGS-B's first line-search
 #: step is long, so it easily lands where the implied matrix is not positive
@@ -1084,14 +1317,112 @@ _OPTIMISER_CHAIN: Tuple[Tuple[str, Dict[str, Any]], ...] = (
 )
 
 
+#: Fisher-scoring polish: the most iterations it takes, and the largest
+#: projected-gradient component at which it stops.
+_POLISH_MAX_ITER = 500
+_POLISH_GTOL = 1e-9
+#: A polished solution counts as converged when its projected gradient is at
+#: most this, even if L-BFGS-B itself stopped on a line-search failure.
+_POLISH_CONVERGED_GTOL = 1e-6
+
+
+def _projected_gradient(x: np.ndarray, gradient: np.ndarray,
+                        lower: np.ndarray) -> np.ndarray:
+    """The gradient with components that push through a bound set to zero."""
+    pinned = (x <= lower) & (gradient > 0.0)
+    return np.where(pinned, 0.0, gradient)
+
+
+def _fisher_polish(problem: _Problem, x0: np.ndarray
+                   ) -> Tuple[np.ndarray, float, int, bool]:
+    """Finish a minimisation with damped Fisher scoring.
+
+    L-BFGS-B builds its curvature from a handful of past steps, and on an
+    ill-conditioned model -- a method factor, near-collinear constructs --
+    it stalls in a long shallow valley well before the minimum and still
+    reports success.  Fisher scoring uses the full expected information, so
+    it crosses that valley in a few steps.  Each step is damped
+    (Levenberg-Marquardt) and accepted only when it lowers the discrepancy,
+    so the result is never worse than the point it started from; variances
+    stay on or above their floor.
+
+    Returns
+    -------
+    (numpy.ndarray, float, int, bool)
+        The point, its discrepancy (``+inf`` if the start was inadmissible),
+        the iterations taken, and whether the projected gradient fell to
+        :data:`_POLISH_CONVERGED_GTOL`.
+
+    References
+    ----------
+    Lee, S.-Y., & Jennrich, R. I. (1979). A study of algorithms for covariance
+        structure analysis with specific comparisons using factor analysis.
+        *Psychometrika*, 44(1), 99-113.
+    Marquardt, D. W. (1963). An algorithm for least-squares estimation of
+        nonlinear parameters. *Journal of the Society for Industrial and
+        Applied Mathematics*, 11(2), 431-441.
+    """
+    lower = problem.par.lower_bounds()
+    x = np.maximum(np.asarray(x0, dtype=float), lower)
+    current = problem.evaluate(x, hessian=True)
+    if current is None:
+        return x, float("inf"), 0, False
+    f, g, H = current
+    assert g is not None and H is not None
+    damping = 1e-3
+    steps_taken = 0
+    while steps_taken < _POLISH_MAX_ITER:
+        _cancel.check()
+        if (np.max(np.abs(_projected_gradient(x, g, lower)), initial=0.0)
+                <= _POLISH_GTOL):
+            break
+        free = ~((x <= lower) & (g > 0.0))
+        h_free = H[np.ix_(free, free)]
+        g_free = g[free]
+        scale = np.diag(np.maximum(np.diag(h_free), 1e-12))
+        accepted = None
+        while damping <= 1e10:
+            try:
+                step = np.linalg.solve(h_free + damping * scale, -g_free)
+            except np.linalg.LinAlgError:
+                damping *= 10.0
+                continue
+            trial = x.copy()
+            trial[free] += step
+            trial = np.maximum(trial, lower)
+            result = problem.evaluate(trial, hessian=True)
+            if result is not None and result[0] < f:
+                accepted = (trial, result)
+                break
+            damping *= 10.0
+        if accepted is None:
+            break           # no step lowers F: it is at its numerical floor
+        x, (f, g, H) = accepted[0], accepted[1]
+        steps_taken += 1
+        damping = max(damping * 0.1, 1e-12)
+    largest = float(np.max(np.abs(_projected_gradient(x, g, lower)),
+                           initial=0.0))
+    return x, float(f), steps_taken, largest <= _POLISH_CONVERGED_GTOL
+
+
 def _run_optimiser(problem: _Problem, x0: np.ndarray
                    ) -> Tuple[np.ndarray, float, bool, int, str]:
     """Minimise the discrepancy, escalating through three optimisers.
 
     L-BFGS-B is tried first because the discrepancy is smooth and the box
-    constraints keep every variance positive; a failure to converge escalates
-    to Nelder-Mead and then to Powell, both bounded, before the fit is
-    reported as non-converged.
+    constraints keep every variance positive.  It is given the exact
+    gradient (:meth:`_Problem.evaluate`) rather than a finite-difference one,
+    which costs one evaluation instead of ``q + 1`` and is accurate to
+    rounding.  A failure to converge escalates to Nelder-Mead and then to
+    Powell, both bounded, before the fit is reported as non-converged.
+
+    Each optimiser's result is finished by Fisher scoring
+    (:func:`_fisher_polish`).  On an ill-conditioned model L-BFGS-B stops in
+    a shallow valley short of the minimum; the polish takes it the rest of
+    the way, and since it only accepts steps that lower the discrepancy it
+    stays in the basin L-BFGS-B found.  It is deliberately not the first
+    stage: started cold, it can settle on a different -- and worse -- local
+    minimum with a variance on its floor.
 
     Parameters
     ----------
@@ -1108,6 +1439,9 @@ def _run_optimiser(problem: _Problem, x0: np.ndarray
 
     References
     ----------
+    Lee, S.-Y., & Jennrich, R. I. (1979). A study of algorithms for covariance
+        structure analysis with specific comparisons using factor analysis.
+        *Psychometrika*, 44(1), 99-113.
     Byrd, R. H., Lu, P., Nocedal, J., & Zhu, C. (1995). A limited memory
         algorithm for bound constrained optimization. *SIAM Journal on
         Scientific Computing*, 16(5), 1190-1208.
@@ -1127,29 +1461,53 @@ def _run_optimiser(problem: _Problem, x0: np.ndarray
 
     def objective(theta: np.ndarray) -> float:
         _cancel.check()
-        value = problem.value(theta)
-        if not np.isfinite(value):
+        result = problem.evaluate(theta, gradient=False)
+        if result is None:
             return _INADMISSIBLE_PENALTY
-        return value
+        return result[0]
+
+    zero = np.zeros(par.q, dtype=float)
+
+    def objective_and_gradient(theta: np.ndarray) -> Tuple[float, np.ndarray]:
+        _cancel.check()
+        result = problem.evaluate(theta)
+        if result is None:
+            # The line search backs off a huge value whatever the slope.
+            return _INADMISSIBLE_PENALTY, zero
+        return result[0], result[1]
 
     with _quiet():
         for method, options in _OPTIMISER_CHAIN:
             try:
-                res = _opt.minimize(objective, current, method=method,
-                                    bounds=bounds, options=dict(options))
+                if method == "L-BFGS-B":
+                    res = _opt.minimize(objective_and_gradient, current,
+                                        jac=True, method=method,
+                                        bounds=bounds, options=dict(options))
+                else:
+                    res = _opt.minimize(objective, current, method=method,
+                                        bounds=bounds, options=dict(options))
             except (ValueError, np.linalg.LinAlgError, FloatingPointError):
                 continue
-            x = par.clip(np.asarray(res.x, dtype=float))
-            f = problem.value(x)
+            x, f, polish_iter, polished = _fisher_polish(
+                problem, par.clip(np.asarray(res.x, dtype=float)))
+            iterations = (int(getattr(res, "nit", 0)
+                              or getattr(res, "nfev", 0)) + polish_iter)
+            success = bool(res.success) or polished
             if np.isfinite(f) and f < best_f:
                 best_f, best_x = f, x
-                best_iter = int(getattr(res, "nit", 0) or getattr(res, "nfev", 0))
+                best_iter = iterations
                 best_method = method
             # Reporting the unmoved start as a solution would hand back the
-            # generating values as if they had been estimated.
+            # generating values as if they had been estimated -- unless the
+            # gradient there is zero, as when a model is fitted to its own
+            # population matrix: then the start is the minimum, and
+            # escalating would spend minutes failing to improve on it.
             stalled = best_method == "start"
-            if bool(res.success) and np.isfinite(f) and not stalled:
-                return best_x, best_f, True, max(best_iter, 1), best_method
+            if success and np.isfinite(f):
+                if not stalled:
+                    return best_x, best_f, True, max(best_iter, 1), best_method
+                if polished:
+                    return best_x, best_f, True, max(iterations, 1), method
             if np.isfinite(f):
                 current = x
 
@@ -1202,30 +1560,32 @@ def _sigma_jacobian(par: _Parameterisation, theta: np.ndarray) -> np.ndarray:
 
 
 def _numerical_hessian(problem: _Problem, theta: np.ndarray) -> np.ndarray:
-    """Hessian of the discrepancy function by central differences."""
-    q = par_q = problem.par.q
+    """Hessian of the discrepancy function by central differences.
+
+    Differencing the exact gradient takes ``2 q`` evaluations where
+    differencing the value takes about ``2 q**2``, and it is the more
+    accurate of the two: only one difference is taken, so rounding error
+    grows as ``1 / h`` instead of ``1 / h**2``.
+
+    A step that leaves the admissible region -- a variance on its floor
+    stepped below zero -- leaves the Hessian undefined there, and the matrix
+    comes back all-``nan``; the observed-information standard errors are
+    then reported as missing, as they always were in that case.
+    """
+    q = problem.par.q
     steps = np.asarray([HESSIAN_STEP * max(1.0, abs(float(t))) for t in theta],
                        dtype=float)
     hessian = np.zeros((q, q), dtype=float)
-    f0 = problem.value(theta)
     with _quiet():
-        for a in range(par_q):
+        for a in range(q):
             _cancel.check()
             ea = np.zeros(q)
             ea[a] = steps[a]
-            f_plus = problem.value(theta + ea)
-            f_minus = problem.value(theta - ea)
-            hessian[a, a] = (f_plus - 2.0 * f0 + f_minus) / (steps[a] ** 2)
-            for b in range(a + 1, q):
-                eb = np.zeros(q)
-                eb[b] = steps[b]
-                f_pp = problem.value(theta + ea + eb)
-                f_pm = problem.value(theta + ea - eb)
-                f_mp = problem.value(theta - ea + eb)
-                f_mm = problem.value(theta - ea - eb)
-                value = ((f_pp - f_pm - f_mp + f_mm)
-                         / (4.0 * steps[a] * steps[b]))
-                hessian[a, b] = hessian[b, a] = value
+            up = problem.evaluate(theta + ea)
+            down = problem.evaluate(theta - ea)
+            if up is None or down is None:
+                return np.full((q, q), np.nan)
+            hessian[:, a] = (up[1] - down[1]) / (2.0 * steps[a])
     return _symmetrise(hessian)
 
 
@@ -1781,7 +2141,9 @@ def estimate(data: pd.DataFrame, spec: ModelSpec, *,
 
     Optimisation starts from the compiled population values, rescaled into the
     marker metric, and falls back on a two-step factor-analytic start.  Within
-    each start L-BFGS-B is tried first, then Nelder-Mead, then Powell.
+    each start L-BFGS-B (with the exact gradient) is tried first, then
+    Nelder-Mead, then Powell, and each result is finished by Fisher
+    scoring.
     Standard errors come from the expected (Fisher) information,
     ``ACOV = (2 / (N - 1)) [Delta' (D' (Sigma^-1 (x) Sigma^-1) D) Delta]^-1``;
     the observed-information counterpart ``(2 / (N - 1)) H^-1`` is computed

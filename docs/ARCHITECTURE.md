@@ -483,9 +483,16 @@ Discrepancy functions
 * ULS: `F = 0.5 * tr((S - Sigma)^2)`
 * DWLS: `F = (s - sigma)' diag(W)^-1 (s - sigma)` on the polychoric matrix
 
-Optimise with `scipy.optimize.minimize` (L-BFGS-B, then Nelder-Mead as a
-fallback), starting from the compiled population values when available and
-otherwise from a two-step factor-analytic start. Standard errors come from the
+Optimise with `scipy.optimize.minimize` (L-BFGS-B, then Nelder-Mead and Powell
+as fallbacks), starting from the compiled population values when available and
+otherwise from a two-step factor-analytic start. L-BFGS-B gets the analytic
+gradient: every free parameter moves `Sigma` by a rank-two matrix
+`dSigma_k = u_k v_k' + v_k u_k'`, so `dF/dtheta_k = 2 u_k' G v_k` with
+`G = dF/dSigma` (one evaluation per gradient instead of `q + 1`). Each
+optimiser's result is finished by damped Fisher scoring on the expected
+information, which only accepts steps that lower `F`; it is not run first,
+because started cold it can settle on a worse boundary minimum. The observed
+information is the central difference of the analytic gradient. Standard errors come from the
 inverse expected information `2/(N-1) * (Delta' W Delta)^-1` with `Delta` the
 numerical Jacobian of `vech(Sigma)` and `W = 0.5 * D'(Sigma^-1 ⊗ Sigma^-1) D`.
 Parameters are bounded to keep variances positive; a non-PD `Sigma` during the
