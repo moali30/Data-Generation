@@ -43,6 +43,16 @@ HEADLINE = [
 ]
 
 
+def careless_note(dataset: Any) -> str:
+    """Which file rows are careless respondents, ahead of the data summary."""
+    block = getattr(dataset, "careless", None)
+    if block is None or not getattr(block, "n", 0):
+        return ""
+    return translator.t(
+        "r.careless_note", total=getattr(dataset, "n_in_file", "-"),
+        k=block.n, n=getattr(dataset, "n", "-"),
+        rows=", ".join(str(r) for r in block.file_rows)) + "\n"
+
 class ResultsPage(StagePage):
     TITLE_KEY = "stage.6.title"
     SUBTITLE_KEY = "stage.6.subtitle"
@@ -84,6 +94,10 @@ class ResultsPage(StagePage):
         self._tab_keys.append("r.descriptives")
         self._tabs.addTab(self._build_data_tab(), "")
         self._tab_keys.append("r.data_preview")
+        self._tabs.addTab(self._build_pls_tab(), "")
+        self._tab_keys.append("pls.tab")
+        self._tabs.addTab(self._build_quality_tab(), "")
+        self._tab_keys.append("q.tab")
         self._tabs.addTab(self._build_targeting_tab(), "")
         self._tab_keys.append("t.calibration")
         self._tabs.addTab(self._build_demographics_tab(), "")
@@ -181,8 +195,42 @@ class ResultsPage(StagePage):
         page = self._tab()
         self._panel("r.data_preview", page, max_rows=25)
         self._data_note = QLabel()
+        self._data_note.setWordWrap(True)
         theme.set_role(self._data_note, "hint")
         page.add(self._data_note)
+        page.add_stretch()
+        return page
+
+    def _build_pls_tab(self) -> QWidget:
+        page = self._tab()
+        self._pls_empty = InfoBanner("pls.none")
+        page.add(self._pls_empty)
+        self._pls_note = QLabel()
+        theme.set_role(self._pls_note, "hint")
+        self._pls_note.setWordWrap(True)
+        page.add(self._pls_note)
+        for key, rows in PLS_PANELS:
+            self._panel(key, page, max_rows=rows, both=True,
+                        hide_columns=["index"] if key == "pls.fit" else None)
+        self._pls_flags = QLabel()
+        theme.set_role(self._pls_flags, "warning")
+        self._pls_flags.setWordWrap(True)
+        page.add(self._pls_flags)
+        page.add_stretch()
+        return page
+
+    def _build_quality_tab(self) -> QWidget:
+        page = self._tab()
+        self._quality_empty = InfoBanner("q.none")
+        page.add(self._quality_empty)
+        self._panel("q.summary", page, max_rows=12, both=True)
+        self._panel("q.failures", page, max_rows=20, both=True)
+        self._panel("q.checks", page, max_rows=30, both=True)
+        self._panel("q.adjustments", page, max_rows=20, both=True)
+        self._quality_note = QLabel()
+        theme.set_role(self._quality_note, "warning")
+        self._quality_note.setWordWrap(True)
+        page.add(self._quality_note)
         page.add_stretch()
         return page
 
@@ -202,6 +250,7 @@ class ResultsPage(StagePage):
         self._demographics_empty = InfoBanner("dem.none")
         page.add(self._demographics_empty)
         self._panel("dem.frequencies", page, max_rows=30)
+        self._panel("dem.associations", page, max_rows=20)
         self._panel("dem.comparisons", page, max_rows=30)
         self._panel("dem.invariance", page, max_rows=20)
         self._panel("dem.group_paths", page, max_rows=30)
@@ -249,6 +298,8 @@ class ResultsPage(StagePage):
         self._fill_estimates(results.estimation, results.dataset)
         self._fill_descriptives(results.descriptives)
         self._fill_data(results.dataset)
+        self._fill_pls(getattr(results, "pls", None))
+        self._fill_quality(getattr(results, "quality", None), results.calibration)
         self._fill_targeting(results.calibration, results.estimation)
         self._fill_demographics(results.demographics)
 
@@ -395,8 +446,8 @@ class ResultsPage(StagePage):
             f"(p = {descriptives.mardia_kurtosis_p:.4g})   —   {verdict}")
 
     def _fill_demographics(self, analysis: Any) -> None:
-        keys = ("dem.frequencies", "dem.comparisons", "dem.invariance",
-                "dem.group_paths")
+        keys = ("dem.frequencies", "dem.associations", "dem.comparisons",
+                "dem.invariance", "dem.group_paths")
         self._demographics_empty.setVisible(analysis is None)
         if analysis is None:
             for key in keys:
@@ -414,6 +465,17 @@ class ResultsPage(StagePage):
         if not frequencies.empty:
             frequencies["role"] = frequencies["role"].map(
                 lambda v: translator.t(f"drole.{v}"))
+        associations = _localise(getattr(analysis, "associations",
+                                         pd.DataFrame()))
+        if not associations.empty:
+            associations["significant"] = associations["significant"].map(yes_no)
+            if "impossible_n" in associations.columns:
+                if associations["impossible_n"].isna().all():
+                    associations = associations.drop(columns=["impossible_n"])
+                else:
+                    associations["impossible_n"] = associations[
+                        "impossible_n"].map(
+                            lambda v: "" if v != v else str(int(v)))
         comparisons = _localise(analysis.comparisons)
         if not comparisons.empty:
             comparisons["test"] = comparisons["test"].map(
@@ -424,7 +486,7 @@ class ResultsPage(StagePage):
         invariance = _localise(analysis.invariance)
         if not invariance.empty:
             invariance["invariant"] = invariance["invariant"].map(yes_no)
-        frames = (frequencies, comparisons, invariance,
+        frames = (frequencies, associations, comparisons, invariance,
                   _localise(analysis.group_paths))
         for key, frame in zip(keys, frames):
             self._panels[key].set_frame(frame)
@@ -446,6 +508,7 @@ class ResultsPage(StagePage):
         missing = int(data.isna().to_numpy().sum())
         total = data.size or 1
         self._data_note.setText(
+            careless_note(dataset) +
             f"{translator.t('r.n')} = {len(data)}   |   "
             f"{translator.t('m.items')} = {data.shape[1]}   |   "
             f"{translator.t('r.missing')} = {missing} "
@@ -454,6 +517,79 @@ class ResultsPage(StagePage):
             f"{translator.t('d.engine')} = "
             f"{translator.t('d.engine.' + getattr(dataset, 'engine_used', None).value)}"
             if getattr(dataset, "engine_used", None) is not None else "")
+
+    def _fill_pls(self, report: Any) -> None:
+        present = report is not None
+        self._pls_empty.setVisible(not present)
+        tables = report.tables() if present else {}
+        for key, _rows in PLS_PANELS:
+            frame = tables.get(key)
+            if key in ("pls.fornell", "pls.htmt", "pls.htmt2"):
+                frame = _reset(frame)
+            panel = self._panels[key]
+            panel.set_frame(frame if isinstance(frame, pd.DataFrame)
+                            else pd.DataFrame())
+            panel.setVisible(present and isinstance(frame, pd.DataFrame)
+                             and not frame.empty)
+        if not present:
+            self._pls_note.setText("")
+            self._pls_flags.setText("")
+            return
+        gof = getattr(report, "gof", float("nan"))
+        parts = [
+            f"{translator.t('r.n')} = {report.n}",
+            f"{translator.t('pls.iterations')} = {report.iterations}",
+            f"{translator.t('pls.bootstrap')} = {report.bootstrap_samples}",
+            f"GoF = {gof:.3f}" if np.isfinite(gof) else "",
+            translator.t("pls.two_stage") if report.two_stage else "",
+        ]
+        self._pls_note.setText("   |   ".join(p for p in parts if p)
+                               + "\n" + translator.t("pls.method_note"))
+        language = 1 if translator.is_rtl else 0
+        flags = [str(f).split(" | ")[language] if " | " in str(f) else str(f)
+                 for f in getattr(report, "flags", [])]
+        self._pls_flags.setText("\n".join(flags[:20]))
+
+    def _fill_quality(self, report: Any, calibration: Any) -> None:
+        present = report is not None
+        self._quality_empty.setVisible(not present)
+        summary = report.summary() if present else pd.DataFrame()
+        table = report.table() if present else pd.DataFrame()
+        if not table.empty:
+            table = table.copy()
+            table["criterion"] = table["criterion"].map(
+                lambda v: translator.t(f"q.c.{v}"))
+            table["family"] = table["family"].map(
+                lambda v: translator.t(f"q.f.{v}"))
+            table["adjusted"] = table["adjusted"].map(
+                lambda v: translator.t("q.yes" if v == "yes" else "q.no"))
+        if not summary.empty:
+            summary = summary.copy()
+            summary["family"] = summary["family"].map(
+                lambda v: translator.t(f"q.f.{v}"))
+            summary["level"] = summary["level"].map(
+                lambda v: translator.t(f"quality.{v}"))
+        failures = (table[table["verdict"] == "fail"] if not table.empty
+                    else pd.DataFrame())
+        adjustments = (_reset(getattr(calibration, "quality_adjustments", None))
+                       if calibration is not None else pd.DataFrame())
+        if not adjustments.empty and "kind" in adjustments.columns:
+            adjustments = adjustments.rename(columns={"kind": "change"})
+            adjustments["change"] = adjustments["change"].map(
+                lambda v: translator.t(f"q.change.{v}"))
+        for key, frame in (("q.summary", summary), ("q.failures", failures),
+                           ("q.checks", table), ("q.adjustments", adjustments)):
+            panel = self._panels[key]
+            panel.set_frame(frame)
+            panel.setVisible(present and not frame.empty)
+        notes = list(getattr(report, "notes", []) or []) if present else []
+        language = 1 if translator.is_rtl else 0
+        notes = [n.split(" | ")[language] if " | " in n else n for n in notes]
+        if present and failures.empty:
+            notes.insert(0, translator.t("q.all_pass"))
+        self._quality_note.setText("\n".join(notes))
+        theme.set_role(self._quality_note,
+                       "hint" if present and failures.empty else "warning")
 
     def _fill_targeting(self, calibration: Any, estimation: Any) -> None:
         table = pd.DataFrame()
@@ -519,7 +655,9 @@ class ResultsPage(StagePage):
                 estimation=results.estimation, fit=results.fit,
                 validity=results.validity, descriptives=results.descriptives,
                 power=results.power, calibration=results.calibration,
-                demographics=results.demographics)
+                demographics=results.demographics,
+                pls=getattr(results, "pls", None),
+                quality=getattr(results, "quality", None))
             write_html(bundle, path, lang=translator.language)
         except Exception as exc:
             QMessageBox.warning(self, translator.t("status.failed"), str(exc))
@@ -532,6 +670,16 @@ class ResultsPage(StagePage):
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
+
+#: The PLS-SEM tables in reading order, with the rows shown before scrolling.
+PLS_PANELS = [
+    ("pls.reliability", 12), ("pls.outer", 24), ("pls.fornell", 12),
+    ("pls.htmt", 12), ("pls.htmt_ci", 16), ("pls.htmt2", 12),
+    ("pls.cross", 24), ("pls.inner_vif", 12), ("pls.paths", 16),
+    ("pls.r2", 10), ("pls.indirect", 10), ("pls.total", 16),
+    ("pls.fit", 8), ("pls.predict", 20), ("pls.predict_lv", 10),
+    ("pls.collinearity", 12),
+]
 
 
 def _localise(frame: pd.DataFrame) -> pd.DataFrame:

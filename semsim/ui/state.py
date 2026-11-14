@@ -36,6 +36,8 @@ class Results:
     calibration: Any = None        # CalibrationResult
     warnings: List[str] = field(default_factory=list)
     demographics: Any = None       # DemographicAnalysis
+    pls: Any = None                # PlsReport
+    quality: Any = None            # QualityReport
 
     def clear(self) -> None:
         self.dataset = None
@@ -47,6 +49,8 @@ class Results:
         self.calibration = None
         self.warnings = []
         self.demographics = None
+        self.pls = None
+        self.quality = None
 
     @property
     def has_data(self) -> bool:

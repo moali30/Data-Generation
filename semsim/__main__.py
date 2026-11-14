@@ -130,6 +130,29 @@ def _self_test() -> int:
                          for f in report.per_factor)
 
     step("reliability", reliability)
+
+    def pls_sem():
+        from semsim.analysis import pls
+        report = pls.analyse(spec, generate_dataset(spec).model_frame,
+                             bootstrap=50, predict_repetitions=1)
+        return (", ".join(f"{row.construct} rho_c={row.rho_c:.3f}"
+                          for row in report.reliability.itertuples())
+                + f", GoF = {report.gof:.3f}")
+
+    step("PLS-SEM (exercises scipy.stats.t)", pls_sem)
+
+    def quality():
+        import copy
+        from semsim.core.spec import QualityLevel
+        from semsim.targeting.calibration import calibrate
+        target = copy.deepcopy(spec)
+        target.quality_target.cb = QualityLevel.GOOD
+        target.quality_target.pls = QualityLevel.GOOD
+        summary = calibrate(target, n=300, seed=1).quality.summary()
+        return (f"{int(summary['checks'].sum())} checks, "
+                f"{int(summary['failed'].sum())} failed")
+
+    step("quality targets", quality)
     step("power (exercises scipy.stats.ncx2)", lambda: _power_line(spec))
     step("report", lambda: f"{len(_render_report(spec))} bytes of HTML")
     step("interface", _build_interface)

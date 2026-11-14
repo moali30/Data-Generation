@@ -13,21 +13,28 @@ semsim/core/spec.py          ModelSpec dataclasses  (DONE — the contract)
         core/compile.py      ModelSpec -> LISREL matrices, fully standardised
         core/implied.py      Sigma(theta), Phi, total/indirect effects, PD repair
         core/validation.py   bilingual diagnostics (identification, Heywood, cycles)
+        core/associations.py demographic links and rules, raked into joint tables
 
 semsim/generation/fleishman.py     Fleishman (1978) polynomial coefficients
            generation/vale_maurelli.py  Vale & Maurelli (1983) non-normal MVN
            generation/thresholds.py     continuous y* -> Likert categories
            generation/noise.py          careless responders, outliers, missingness
+           generation/careless.py       careless respondents added on top of the sample
+           generation/heterogeneity.py  one realistic population around the spec
+           generation/group_differences.py  comparison groups that differ as planned
+           generation/respondent_styles.py  each respondent's use of the scale
            generation/engine.py         orchestrator: spec -> DataFrame
 
 semsim/targeting/cudeck_browne.py  inject model error for a target RMSEA
            targeting/significance.py   coefficient/N policy for target p-values
+           targeting/quality.py        CB-SEM and PLS-SEM quality targets
            targeting/calibration.py    closed loop: generate -> fit -> adjust
 
 semsim/analysis/estimator.py     ML / ULS / DWLS SEM estimation
           analysis/fit_indices.py  chi2, RMSEA, CFI, TLI, SRMR, GFI, AIC/BIC...
           analysis/reliability.py  alpha, omega, CR, AVE, Fornell-Larcker, HTMT
           analysis/polychoric.py   polychoric / polyserial correlations
+          analysis/pls.py          PLS-SEM (SmartPLS indicators, bootstrap, PLSpredict)
           analysis/descriptives.py means, SD, skew, kurtosis, normality tests
 
 semsim/power/analysis.py   MacCallum close-fit power, Satorra-Saris, heuristics
@@ -296,15 +303,153 @@ class NoiseReport:
 
 def inject_careless(data: np.ndarray, scales: list[ScaleSpec], proportion: float,
                     style: str, rng) -> tuple[np.ndarray, list[int]]
+    # "realistic" (default): careless_patterns() on the chosen rows.
     # "random": uniform draws over the response scale.
     # "straightline": one category repeated across the whole row.
     # "mixed": half and half.
+def careless_patterns(block, scales, rng, *, reference=None) -> tuple[np.ndarray, list[str]]
+    # Each row becomes a straight-liner (35%), a late straight-liner who goes
+    # flat from 40-80% of the way down (35%) or a random responder (30%).
+    # The repeated code is the midpoint for a third of them and otherwise
+    # drawn from the attentive sample's pooled answers; a random answer comes
+    # half from the item's own distribution, half uniform over the scale.
 def inject_outliers(data, proportion, magnitude_sd, rng, scales=None) -> tuple[np.ndarray, int]
 def inject_missing(data, mechanism, proportion, rng, driver=None) -> tuple[np.ndarray, int]
     # MCAR: uniform. MAR: logistic in the driver column, so missingness depends
     # on an observed score (returns float array with np.nan).
 def apply_noise(data: np.ndarray, spec: ModelSpec, cm: CompiledModel,
-                rng) -> tuple[np.ndarray, NoiseReport]
+                rng, *, careless=True) -> tuple[np.ndarray, NoiseReport]
+    # careless=False skips the careless step (the engine passes it when
+    # spec.noise.careless_screened adds them on top instead).
+```
+
+## `semsim/generation/careless.py`
+
+```python
+@dataclass
+class CarelessBlock:
+    items: pd.DataFrame; demographics: pd.DataFrame | None
+    positions: list[int]          # zero-based rows of the file, ascending
+    kinds: list[str]              # straightline / partial / random
+    file_rows -> list[int]        # one-based, as a spreadsheet shows them
+
+def extra_count(spec, n) -> int
+    # k with k / (n + k) = noise.careless_proportion, when careless_screened.
+def draw_careless(spec, y_star, data, demographics, scales, score, k, seed)
+    # From its own stream [seed, 49979687]: first answers drawn from the
+    # attentive latent responses' mean and covariance and scored like theirs,
+    # made careless by careless_patterns(); demographics copied from random
+    # attentive rows; positions scattered over the n + k rows.
+def insert_rows(frame, extra, positions) -> pd.DataFrame
+```
+
+`GeneratedDataset.data` and `.demographics` stay the analysed sample (every
+target is calibrated on it). `.careless` holds the block; `.full_frame` is the
+file with the careless rows in place, `.clean_frame` the sample without them,
+`.n_in_file` the file's row count and `.in_file_order(frame)` lines a
+per-respondent extra (latent scores, continuous shadow) up with the file.
+
+## `semsim/generation/heterogeneity.py`
+
+```python
+def realise_population(spec: ModelSpec, seed: int) -> ModelSpec
+    # A deep copy describing one population around the specification, drawn
+    # from its own stream keyed on the run seed (spec.heterogeneity):
+    #   - each Likert item gets explicit cut points, shifted by its construct's
+    #     level plus its own difficulty and stretched by its own spread;
+    #   - loadings and second-order loadings move around the planned value;
+    #   - paths meant to be significant, and exogenous correlations, move but
+    #     keep their sign and at least 75% of their size.
+    #   - tail_share of each item's answers is spread over all categories;
+    #   - unless quotas are exact, each demographic variable's shares are
+    #     drawn from a Dirichlet around the planned ones, scaled so a 50%
+    #     share has standard deviation share_sd;
+    #   - reverse-worded items get mirrored cut points and a loading
+    #     2 * loading_sd weaker (the engine mirrors style-shaped reverse items
+    #     itself when variation is off).
+    # Explicit thresholds/proportions, null paths, interactions and anything
+    # touching a control term are left alone. A change that compiles with more
+    # warnings than the original is undone. The copy has heterogeneity
+    # switched off, so it is never varied twice. calibrate() calls it once per
+    # run; generate_dataset() calls it when given no compiled model.
+```
+
+## `semsim/core/associations.py`
+
+```python
+def latent_structure(spec: ModelSpec) -> LatentStructure
+    # Every associated demographic variable gets a standard normal latent
+    # score; its categories are slices at its shares, in list order. Each
+    # link's latent correlation is found by bisection so the bivariate
+    # normal cross-table has the requested Cramér's V (sign from the
+    # direction). Unlinked pairs get the maximum-determinant completion
+    # (a chain A-B-C implies r_AC = r_AB * r_BC); a set that cannot hold
+    # is softened to the nearest positive definite matrix, with a note.
+def rule_weights(spec, first_id, second_id) -> ndarray | None
+    # k x m odds multipliers of the CategoryRules on a pair: 0 impossible,
+    # RULE_RARE_WEIGHT (0.15) rare, RULE_COMMON_WEIGHT (3) common.
+def rake(table, margins) -> (table, gap)
+    # Iterative proportional fitting (Deming & Stephan, 1940). Zeros stay
+    # zero; odds of margins not fixed are kept; gap > FEASIBLE_GAP means the
+    # margins and zeros cannot hold together.
+def joint_model(spec: ModelSpec) -> JointModel
+    # Variables joined by associations or rules form groups. Each group's
+    # joint table starts from a seed carrying every rule's multipliers and
+    # is raked to every variable's shares and to each association's copula
+    # cross-table (itself multiplied by that pair's rules and raked back to
+    # the shares). Pairs linked only through others keep the seed's odds,
+    # i.e. conditional independence. Cached by a signature of the inputs.
+    # A group with more than MAX_JOINT_CELLS cells is drawn independently.
+def term_correlation(variable_a, term_a, variable_b, term_b, cells) -> float
+    # Population correlation of two control terms (codes or dummies) from
+    # the pair's joint cross-table; ModelSpec.expanded() writes it into the
+    # model.
+def chi_square(codes_a, codes_b, k, m) -> (chi2, df, p, V) | None
+```
+
+`generation/demographics.draw_demographics_jointly` draws every variable as
+before, then replaces each linked group with draws from its joint table.
+With exact quotas, respondents are then moved one column at a time from
+categories over quota to ones under it, weighted by how much likelier the
+new combination is and never into a zero cell. With significance targeting
+on, a group is redrawn until each association's chi-square test matches its
+flag. `apply_group_differences` regroups a linked comparison variable within
+the strata of the variables linked to it directly, keeping each stratum's
+group counts, so its cross-tables with them (zeros included) stay exactly as
+drawn; the propensity's correlations are sized from the between-group
+variance left inside the strata.
+
+## `semsim/generation/group_differences.py`
+
+```python
+def apply_group_differences(spec: ModelSpec, data: pd.DataFrame,
+                            demographics: pd.DataFrame | None, seed: int
+                            ) -> tuple[pd.DataFrame | None, list[str]]
+    # For every comparison variable with group_differences, regroup the
+    # respondents by a propensity u = Z w + sqrt(1 - rho' w) e, where Z are
+    # the target constructs' standardised composites (the comparison
+    # table's own scores), rho the correlations that give each target its
+    # eta squared (d converted for two groups) once u is cut at the group
+    # shares, and w = R^-1 rho. The group sizes already drawn are filled in
+    # order of u, so the answers, the counts and every SEM result are
+    # untouched. With significance targeting on, e is redrawn (up to
+    # MAX_ATTEMPTS) until each test is significant or not as asked; the
+    # closest draw is kept otherwise, with a warning. generate_dataset()
+    # calls it once the answers are final.
+```
+
+## `semsim/generation/respondent_styles.py`
+
+```python
+def draw_respondent_styles(spec, n, seed) -> RespondentStyles | None
+    # From its own stream (spec.respondent_styles): a stretch
+    # s = exp(sd_e z - sd_e^2 / 2) (extreme versus midpoint) and a shift
+    # a = sd_a z (acquiescence) per respondent. _apply_scales maps each
+    # rating item's latent response y to m + s (y - m) + a before cutting,
+    # where m is the middle of the item's cut points. Reverse items carry
+    # a negative loading, so the shift agrees with them as written.
+    # The continuous shadow, the demographics and every other stream are
+    # untouched; continuous items are left alone.
 ```
 
 ## `semsim/generation/engine.py`
@@ -363,9 +508,16 @@ Discrepancy functions
 * ULS: `F = 0.5 * tr((S - Sigma)^2)`
 * DWLS: `F = (s - sigma)' diag(W)^-1 (s - sigma)` on the polychoric matrix
 
-Optimise with `scipy.optimize.minimize` (L-BFGS-B, then Nelder-Mead as a
-fallback), starting from the compiled population values when available and
-otherwise from a two-step factor-analytic start. Standard errors come from the
+Optimise with `scipy.optimize.minimize` (L-BFGS-B, then Nelder-Mead and Powell
+as fallbacks), starting from the compiled population values when available and
+otherwise from a two-step factor-analytic start. L-BFGS-B gets the analytic
+gradient: every free parameter moves `Sigma` by a rank-two matrix
+`dSigma_k = u_k v_k' + v_k u_k'`, so `dF/dtheta_k = 2 u_k' G v_k` with
+`G = dF/dSigma` (one evaluation per gradient instead of `q + 1`). Each
+optimiser's result is finished by damped Fisher scoring on the expected
+information, which only accepts steps that lower `F`; it is not run first,
+because started cold it can settle on a worse boundary minimum. The observed
+information is the central difference of the analytic gradient. Standard errors come from the
 inverse expected information `2/(N-1) * (Delta' W Delta)^-1` with `Delta` the
 numerical Jacobian of `vech(Sigma)` and `W = 0.5 * D'(Sigma^-1 ⊗ Sigma^-1) D`.
 Parameters are bounded to keep variances positive; a non-PD `Sigma` during the
@@ -434,6 +586,33 @@ def analyse(data: pd.DataFrame, spec: ModelSpec,
 `composite_reliability = (sum lambda)^2 / ((sum lambda)^2 + sum theta)`,
 `AVE = mean(lambda^2)`. Prefer estimated loadings when `estimation` is given,
 otherwise fall back on a per-factor principal-axis solution.
+
+## `semsim/analysis/pls.py`
+
+PLS-SEM as SmartPLS 4 runs it: Lohmöller's algorithm, Mode A, path
+weighting, on the item correlation matrix of the recoded data (reverse-worded
+items recoded, missing values mean-replaced). Higher-order constructs and
+interactions use the two-stage embedded approach; the bootstrap warm-starts
+each resample from the point estimate.
+
+```python
+def point_estimate(spec, frame) -> PlsPoint      # one fit, no inference
+def path_pvalues(point) -> pd.DataFrame          # regression-SE p-values per path
+def recode_reversed(spec, frame) -> pd.DataFrame
+def prepare_frame(spec, frame) -> pd.DataFrame   # recoded and mean-replaced
+def analyse(spec, frame, *, bootstrap=1000, seed=0, predict_repetitions=10,
+            blindfolding_distance=7, fit_bootstrap=None, htmt_threshold=.85,
+            alpha=.05, progress=None) -> PlsReport
+```
+
+`PlsReport.tables()` maps `pls.outer`, `pls.reliability`, `pls.fornell`,
+`pls.htmt`, `pls.htmt_ci`, `pls.htmt2`, `pls.cross`, `pls.inner_vif`,
+`pls.paths`, `pls.r2`, `pls.indirect`, `pls.total`, `pls.fit`,
+`pls.predict`, `pls.predict_lv` and `pls.collinearity` to frames. Single-item
+blocks report no t, p or interval (their loading is 1 by definition).
+`rho_C = (sum l)^2/((sum l)^2 + sum(1-l^2))`, `AVE = mean(l^2)`, alpha on
+standardised items, HTMT after Henseler et al. (2015), Q² by blindfolding
+with omission distance 7, GoF `sqrt(mean AVE * mean R²)`.
 
 ## `semsim/analysis/polychoric.py`
 
@@ -575,11 +754,16 @@ class CalibrationResult:
     estimation: EstimationResult
     fit: FitIndices
     rounds: int
-    history: pd.DataFrame        # round, rmsea_target, rmsea_realised, adjustment
+    draws: int
+    populations: int             # simulated populations tried (1 to 3)
+    history: pd.DataFrame        # round, population, rmsea_target, rmsea_realised, adjustment
     significance_ok: bool
     significance_table: pd.DataFrame
     converged: bool
     warnings: list[str]
+    quality: QualityReport | None        # when spec.quality_target.enabled
+    quality_adjustments: pd.DataFrame    # every loading the loop moved, and why
+    pls_significance_table: pd.DataFrame
 
 def calibrate(spec: ModelSpec, *, n=None, seed=None, progress=None) -> CalibrationResult
     # Closed loop: generate -> estimate -> compare realised RMSEA and path
@@ -587,7 +771,44 @@ def calibrate(spec: ModelSpec, *, n=None, seed=None, progress=None) -> Calibrati
     # (target/realised)^2 and re-draw. Honour
     # spec.fit_target.max_calibration_rounds and .tolerance, plus
     # spec.significance_target.max_resamples for the p-value side.
+    # All draws of one pass sample one population realised around the plan
+    # (heterogeneity). When that population misses a requested p-value,
+    # up to EXTRA_POPULATIONS (2) further populations are tried, seeded
+    # apart so the first pass is unchanged. Draws are scored by
+    # miss_distance(): missed paths, then log10 distance of p from alpha;
+    # the closest draw is kept when none matches.
 ```
+
+---
+
+## `semsim/targeting/quality.py`
+
+```python
+class QualityLevel(str, Enum): OFF, ACCEPTABLE, GOOD, EXCELLENT   # core/spec.py
+@dataclass
+class QualityTargetSpec: cb, pls, max_rounds=8, pls_significance=True  # core/spec.py
+
+def criteria(approach: "cb" | "pls", level) -> dict[str, float]
+def assess_draw(spec, target, frame, estimation, fit, *, alpha,
+                htmt_threshold, unreachable) -> (QualityReport, PlsPoint | None)
+def final_report(spec, estimation, fit, validity, pls_report) -> QualityReport
+def plan_adjustments(report, state, block_sizes, current) -> moves
+def apply_scales(spec, state) -> ModelSpec        # population loadings only
+def rmsea_ceiling(level, fit) -> (float, set[str])
+def cb_validity(spec, frame, estimation, htmt_threshold) -> ValidityReport
+```
+
+Inside the calibration loop, each accepted draw is checked against the
+chosen levels. Failing indicator, reliability and discriminant checks move
+the failing blocks' population loadings by the ratio needed plus a per-item
+margin, unevenly (weak items rise most), halving the step when a loading
+reverses, capped at .92 per item and .88 per second-order loading with a
+per-id jitter, and never pushing reliability above .95. Fit criteria lower
+the RMSEA aimed for: the analytic ceiling each CB index implies
+(`chi2 = df(1 + (n-1) RMSEA^2)`, `GFI ~ p/(p + 2 df (eps^2 + 1/(n-1)))`),
+and a learnt misfit cap for SRMR, rms_theta and PLS NFI. Criteria no misfit
+can satisfy at this n are marked unreachable. HTMT, inner VIF, Q² and PLS
+significance are structural: reported with what would fix them, never forced.
 
 ---
 
@@ -621,6 +842,19 @@ proportions and one role: control, descriptive, group comparison or multi-group.
 - `semsim/analysis/demographics.py` produces the frequency table, Welch t-tests
   and one-way ANOVA, and configural, metric and structural invariance tests.
   Scalar invariance is not offered because the model has no mean structure.
+
+## `semsim/io/ai_template.py`
+
+A JSON document an AI assistant fills from a plain description of a study.
+`build_template()` holds the instructions, the allowed values and a valid
+worked example. It uses construct names rather than internal ids, so an
+assistant never has to invent or match ids.
+
+`from_text()` accepts an answer wrapped in chat text and collects every problem
+before raising `AiTemplateError`, each with its location and both languages.
+After the structural read it runs `validate()`, so a template is held to the
+same rules as a model built by hand. Changing a key means updating `_TOP_KEYS`
+or the matching `reader.keys(...)` call, the instructions and the example.
 
 ## `semsim/io/project.py`
 
