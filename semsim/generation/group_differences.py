@@ -27,28 +27,29 @@ The noise ``e`` comes from a stream of its own.  When significance targeting is
 on, it is redrawn until each difference is significant or not as asked, the
 way a sample is redrawn for a path, and the closest draw is kept otherwise.
 
-A comparison variable linked to other demographic variables keeps the link:
-the part of its latent score the linked variables predict joins the
-propensity, so regrouping by the answers does not undo the association, and
-the redraws also check the chi-square test of each link.
+A comparison variable linked to other demographic variables, by an
+association or a category rule, is regrouped within the strata those
+variables form: within each combination of their categories the group sizes
+are kept, and only who in the stratum belongs to which group follows the
+propensity.  Its cross-tables with them are therefore exactly as drawn, so no
+regrouping can make an impossible combination or undo an association.  The
+groups have less room to move within strata, so the propensity's
+correlations are sized from the between-group variance the strata leave.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
 from scipy import stats as _stats
 
-from semsim.core.associations import chi_square, valid_associations
+from semsim.core.associations import chi_square, linked_pairs, valid_associations
 from semsim.core.spec import (
     DemographicRole, DemographicVariable, GroupDifference, GroupDirection,
     ModelSpec,
 )
-
-if TYPE_CHECKING:  # pragma: no cover
-    from semsim.generation.demographics import DemographicDraw
 
 #: Mixed into the seed so group assignment draws from its own random stream.
 _STREAM = 15485863
@@ -118,6 +119,60 @@ def _assign(propensity: np.ndarray, counts: np.ndarray) -> np.ndarray:
     return codes
 
 
+def _assign_within(propensity: np.ndarray, codes: np.ndarray,
+                   strata: np.ndarray, k: int) -> np.ndarray:
+    """Codes given in order of the propensity inside each stratum.
+
+    Each stratum keeps the number of respondents it had in every group, so
+    the variable's cross-table with the variables defining the strata does
+    not change.
+    """
+    out = np.empty_like(codes)
+    for stratum in np.unique(strata):
+        rows = np.flatnonzero(strata == stratum)
+        counts = np.bincount(codes[rows], minlength=k + 1)[1:k + 1]
+        out[rows] = _assign(propensity[rows], counts)
+    return out
+
+
+def _strata(spec: ModelSpec, variable: DemographicVariable,
+            current: Optional[pd.DataFrame]) -> Optional[np.ndarray]:
+    """One label per respondent: the categories of the variables linked to it.
+
+    ``None`` when the variable is linked to nothing in ``current``.
+    """
+    if current is None:
+        return None
+    names = {v.id: v.name for v in spec.demographics}
+    neighbours = []
+    for first, second in linked_pairs(spec):
+        if variable.id in (first, second):
+            other = names.get(second if first == variable.id else first)
+            if other is not None and other in current.columns \
+                    and other not in neighbours:
+                neighbours.append(other)
+    if not neighbours:
+        return None
+    columns = current[neighbours].to_numpy(dtype=int)
+    _labels, strata = np.unique(columns, axis=0, return_inverse=True)
+    return np.asarray(strata).reshape(-1)
+
+
+def _within_spread(codes: np.ndarray, strata: np.ndarray, k: int) -> float:
+    """Between-group variance left to the groups inside the strata.
+
+    Within a stratum the groups can only be as far apart as its own shares
+    allow; strata a single group fills add nothing.
+    """
+    n = codes.size
+    total = 0.0
+    for stratum in np.unique(strata):
+        rows = strata == stratum
+        counts = np.bincount(codes[rows], minlength=k + 1)[1:k + 1]
+        total += rows.sum() / n * between_group_variance(counts / counts.sum())
+    return total
+
+
 def _p_value(score: np.ndarray, codes: np.ndarray, k: int) -> Optional[float]:
     """The comparison table's test of ``score`` across the groups."""
     from semsim.analysis.demographics import _anova, _welch
@@ -144,10 +199,15 @@ def _targets(variable: DemographicVariable, spec: ModelSpec
     return list(out.values())
 
 
-def _correlations(differences: Sequence[GroupDifference], shares: np.ndarray
-                  ) -> np.ndarray:
-    """Each target's correlation with the propensity, before feasibility."""
-    spread = between_group_variance(shares)
+def _correlations(differences: Sequence[GroupDifference], shares: np.ndarray,
+                  spread: Optional[float] = None) -> np.ndarray:
+    """Each target's correlation with the propensity, before feasibility.
+
+    ``spread`` is the between-group variance the assignment can reach; by
+    default the groups are free and it follows from the shares.
+    """
+    if spread is None:
+        spread = between_group_variance(shares)
     out = np.zeros(len(differences))
     if spread <= 0.0:
         return out
@@ -158,32 +218,9 @@ def _correlations(differences: Sequence[GroupDifference], shares: np.ndarray
     return out
 
 
-def _linked_part(variable: DemographicVariable,
-                 drawn: Optional["DemographicDraw"]
-                 ) -> Tuple[Optional[np.ndarray], float]:
-    """What the linked variables' latent scores say about this one's.
-
-    Returns the conditional mean ``E[l | linked]`` for every respondent and
-    its variance, or ``(None, 0)`` when the variable is linked to nothing.
-    """
-    if drawn is None or drawn.scores is None:
-        return None, 0.0
-    own = drawn.structure.index(variable.id)
-    if own is None:
-        return None, 0.0
-    others = [j for j in range(len(drawn.structure.ids)) if j != own]
-    if not others:
-        return None, 0.0
-    matrix = drawn.structure.matrix
-    weights = np.linalg.solve(matrix[np.ix_(others, others)], matrix[others, own])
-    explained = float(matrix[own, others] @ weights)
-    return drawn.scores[:, others] @ weights, explained
-
-
 def _reassign(spec: ModelSpec, variable: DemographicVariable,
               codes: np.ndarray, data: pd.DataFrame, rng: np.random.Generator,
-              current: Optional[pd.DataFrame] = None,
-              drawn: Optional["DemographicDraw"] = None
+              current: Optional[pd.DataFrame] = None
               ) -> Tuple[np.ndarray, List[str]]:
     """New codes for one variable, keeping its group sizes."""
     from semsim.analysis.demographics import _composite
@@ -206,7 +243,9 @@ def _reassign(spec: ModelSpec, variable: DemographicVariable,
         return codes, notes
 
     z = np.column_stack([_standardised(s) for s in scores])
-    rho = _correlations(differences, counts / n)
+    strata = _strata(spec, variable, current)
+    spread = (_within_spread(codes, strata, k) if strata is not None else None)
+    rho = _correlations(differences, counts / n, spread)
     corr = np.atleast_2d(np.corrcoef(z, rowvar=False)) if z.shape[1] > 1 else np.ones((1, 1))
     corr = corr + np.eye(corr.shape[0]) * 1e-6
     weights = np.linalg.solve(corr, rho)
@@ -221,15 +260,6 @@ def _reassign(spec: ModelSpec, variable: DemographicVariable,
             f"تتحقق كل الفروق المطلوبة في «{variable.name}» معًا بسبب "
             "الارتباط بين المتغيرات المستهدفة، فخُفِّضت.")
     signal = z @ weights
-    linked, linked_share = _linked_part(variable, drawn)
-    if linked is not None:
-        total = explained + linked_share
-        if total > _MAX_EXPLAINED:
-            shrink = np.sqrt(_MAX_EXPLAINED / total)
-            signal, linked = signal * shrink, linked * shrink
-            explained, linked_share = explained * shrink ** 2, linked_share * shrink ** 2
-        signal = signal + linked
-        explained += linked_share
     residual = np.sqrt(max(1.0 - explained, 0.0))
 
     links = []
@@ -249,7 +279,9 @@ def _reassign(spec: ModelSpec, variable: DemographicVariable,
     wanted = len(differences) + len(links)
     best, best_hits = codes, -1
     for _ in range(attempts):
-        candidate = _assign(signal + residual * rng.standard_normal(n), counts)
+        propensity = signal + residual * rng.standard_normal(n)
+        candidate = (_assign(propensity, counts) if strata is None
+                     else _assign_within(propensity, codes, strata, k))
         hits = 0
         for difference, score in zip(differences, scores):
             p = _p_value(score, candidate, k)
@@ -274,8 +306,7 @@ def _reassign(spec: ModelSpec, variable: DemographicVariable,
 
 
 def apply_group_differences(spec: ModelSpec, data: pd.DataFrame,
-                            demographics: Optional[pd.DataFrame], seed: int,
-                            drawn: Optional["DemographicDraw"] = None
+                            demographics: Optional[pd.DataFrame], seed: int
                             ) -> Tuple[Optional[pd.DataFrame], List[str]]:
     """Regroup the respondents of every comparison variable with differences.
 
@@ -291,9 +322,6 @@ def apply_group_differences(spec: ModelSpec, data: pd.DataFrame,
         The drawn demographic columns.  Their group sizes are kept.
     seed : int
         The run's seed.
-    drawn : DemographicDraw, optional
-        The latent scores behind associated variables, so a regrouped
-        comparison variable keeps its associations.
 
     Returns
     -------
@@ -319,7 +347,7 @@ def apply_group_differences(spec: ModelSpec, data: pd.DataFrame,
             continue
         codes = demographics[variable.name].to_numpy(dtype=int)
         regrouped, extra = _reassign(spec, variable, codes, data,
-                                     _stream(seed, position), out, drawn)
+                                     _stream(seed, position), out)
         notes.extend(extra)
         if regrouped is not codes:
             if out is demographics:

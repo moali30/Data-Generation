@@ -347,6 +347,36 @@ STRINGS: Dict[str, Tuple[str, str]] = {
     "dem.assoc.together": ("{a} مع {b}", "{a} with {b}"),
     "dem.block.two_variables": ("أضف متغيرين ديموغرافيين على الأقل",
                                 "Add at least two demographic variables"),
+    "dem.rules_card": ("تركيبات الفئات المستحيلة أو النادرة",
+                       "Impossible or rare combinations of categories"),
+    "dem.rule.hint": (
+        "بعض التركيبات لا تحدث في الواقع: لا يوجد من هو أقل من 20 سنة ويحمل "
+        "الدكتوراه، ولا موظف سفارة في سن المراهقة، ومن لم يسافر نادرًا ما "
+        "احتاج سفارة في الخارج. اختر فئات من متغير وفئات من آخر، وحدد هل "
+        "كل تركيبة بينها مستحيلة أو نادرة (سدس ما تعطيه الصدفة تقريبًا) أو "
+        "شائعة (ثلاثة أضعافه). يحتفظ كل متغير بنِسبه، وتذهب الحالات إلى "
+        "التركيبات الممكنة، ويظهر ذلك في اختبار كاي تربيع.",
+        "Some combinations do not happen in real life: nobody under 20 holds "
+        "a doctorate, no teenager works at an embassy, and people who never "
+        "travelled rarely needed an embassy abroad. Choose categories of one "
+        "variable and of another, and say whether every combination of them "
+        "is impossible, rare (about a sixth of what chance gives) or common "
+        "(about three times). Each variable keeps its shares, the cases go "
+        "to the combinations still open, and the chi-square test shows it."),
+    "dem.add_rule": ("إضافة قاعدة", "Add rule"),
+    "dem.no_rules": (
+        "لا توجد قواعد، فكل تركيبة من الفئات ممكنة بقدر نِسبها",
+        "No rules, so every combination of categories is as likely as its "
+        "shares make it"),
+    "dem.rule.first": ("المتغير الأول", "First variable"),
+    "dem.rule.first_categories": ("فئاته", "Its categories"),
+    "dem.rule.second": ("المتغير الثاني", "Second variable"),
+    "dem.rule.second_categories": ("فئاته", "Its categories"),
+    "dem.rule.kind": ("التركيبة", "Combination"),
+    "dem.rule.choose": ("اختر الفئات", "Choose categories"),
+    "rkind.impossible": ("مستحيلة", "Impossible"),
+    "rkind.rare": ("نادرة", "Rare"),
+    "rkind.common": ("شائعة", "Common"),
     "dem.block.all_associations": ("كل الأزواج الممكنة مربوطة بالفعل",
                                    "Every possible pair is already linked"),
     "adir.positive": ("الفئات الأخيرة معًا", "Last categories together"),
@@ -391,6 +421,7 @@ STRINGS: Dict[str, Tuple[str, str]] = {
     "dem.h.delta_p": ("p للفرق", "Δ p"),
     "dem.h.delta_cfi": ("ΔCFI", "ΔCFI"),
     "dem.h.invariant": ("ثابت", "Invariant"),
+    "dem.h.impossible_n": ("تركيبات مستحيلة", "Impossible combinations"),
     "dem.h.group": ("المجموعة", "Group"),
     "dem.test.welch_t": ("اختبار t (ويلش)", "Welch's t-test"),
     "dem.test.anova_f": ("تحليل التباين F", "ANOVA F"),
@@ -642,6 +673,16 @@ STRINGS: Dict[str, Tuple[str, str]] = {
         "changes a path's sign or shrinks it below three quarters of its "
         "value, and paths meant to be non-significant are left alone."),
 
+    "d.variation.shares": ("تفاوت النسب الديموغرافية",
+                           "Scatter of demographic shares"),
+    "d.variation.shares.hint": (
+        "النسب التي تكتبها للفئات تقديرات مدوّرة (60/40)، ونسب المجتمع الذي "
+        "تأتي منه العينة لا تطابقها تمامًا. القيمة هي الانحراف المعياري "
+        "لنسبة مخطط لها 50% بالنقاط المئوية. لا تُستخدم مع الحصص الدقيقة.",
+        "The shares you enter are round guesses (60/40), and the population "
+        "a sample comes from never matches them exactly. The value is the "
+        "standard deviation of a planned 50% share, in percentage points. "
+        "Not used with exact quotas."),
     "d.variation.tail": ("الإجابات عند أطراف المقياس", "Answers at the scale ends"),
     "d.variation.tail.hint": (
         "نسبة من إجابات كل سؤال تُوزَّع بالتساوي على كل الفئات، فيظهر بعض من "

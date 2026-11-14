@@ -2015,6 +2015,7 @@ def _check_demographics(spec: ModelSpec, out: List[Diagnostic]) -> None:
     if not variables:
         return
     _check_associations(spec, out)
+    _check_rules(spec, out)
     n = int(getattr(getattr(spec, "power", None), "n", 0) or 0)
     taken: Dict[str, str] = {}
     for item in spec.all_items():
@@ -2226,6 +2227,103 @@ def _check_associations(spec: ModelSpec, out: List[Diagnostic]) -> None:
                     "from A to C; avoid asking for the opposite.",
             hint_ar="الارتباط القوي بين أ وب وبين ب وج يفرض ارتباطًا بين أ "
                     "وج؛ تجنّب طلب عكسه."))
+
+
+def _check_rules(spec: ModelSpec, out: List[Diagnostic]) -> None:
+    """Category rules that name real categories and leave every category open."""
+    rules = list(getattr(spec, "demographic_rules", None) or [])
+    if not rules:
+        return
+    from semsim.core.associations import (
+        FEASIBLE_GAP, joint_model, rule_weights,
+    )
+    variables = {v.id: v for v in spec.demographics}
+    checked = set()
+    for rule in rules:
+        first = variables.get(rule.first)
+        second = variables.get(rule.second)
+        if first is None or second is None or first is second:
+            out.append(_d(
+                Severity.ERROR, "RULE_BAD_VARIABLE",
+                "A category rule does not join two different demographic "
+                "variables.",
+                "إحدى قواعد الفئات لا تربط بين متغيرين ديموغرافيين مختلفين.",
+                where=rule.id,
+                hint_en="Choose two variables or remove the rule.",
+                hint_ar="اختر متغيرين أو احذف القاعدة."))
+            continue
+        shown = f"{first.name} - {second.name}"
+        ids_a = {c.id for c in first.categories}
+        ids_b = {c.id for c in second.categories}
+        if (not any(c in ids_a for c in rule.first_categories)
+                or not any(c in ids_b for c in rule.second_categories)):
+            out.append(_d(
+                Severity.WARNING, "RULE_NO_CATEGORIES",
+                f"A rule on '{shown}' names no category of one of the two "
+                "variables, so it has no effect.",
+                f"قاعدة على «{shown}» لا تحدد أي فئة لأحد المتغيرين، فلا "
+                "أثر لها.",
+                where=rule.id,
+                hint_en="Choose at least one category on each side.",
+                hint_ar="اختر فئة واحدة على الأقل من كل متغير."))
+            continue
+        pair = frozenset((first.id, second.id))
+        if pair in checked:
+            continue
+        checked.add(pair)
+        weights = rule_weights(spec, first.id, second.id)
+        if weights is None:
+            continue
+        for matrix, variable, other in ((weights, first, second),
+                                        (weights.T, second, first)):
+            shares = variable.normalised_proportions()
+            for position, row in enumerate(matrix):
+                if shares[position] > 0 and not row.any():
+                    category = variable.categories[position].label
+                    out.append(_d(
+                        Severity.ERROR, "RULE_EMPTIES_CATEGORY",
+                        f"The rules make every '{other.name}' impossible for "
+                        f"'{variable.name}: {category.en or category.ar}', so "
+                        "nobody could be in that category.",
+                        f"القواعد تجعل كل فئات «{other.name}» مستحيلة مع "
+                        f"«{variable.name}: {category.ar or category.en}»، "
+                        "فلن يقع أحد في هذه الفئة.",
+                        where=rule.id,
+                        hint_en="Leave at least one combination possible, or "
+                                "set the category's share to zero.",
+                        hint_ar="اترك تركيبة واحدة ممكنة على الأقل، أو اجعل "
+                                "نسبة الفئة صفرًا."))
+    try:
+        joint = joint_model(spec)
+    except Exception:
+        return
+    for component in joint.components:
+        if component.gap > FEASIBLE_GAP:
+            names = ", ".join(variables[vid].name for vid in component.ids)
+            out.append(_d(
+                Severity.WARNING, "RULES_CANNOT_HOLD",
+                f"The rules and associations of {names} cannot all hold with "
+                "these category shares; the closest table will be used and a "
+                f"share may be missed by up to {component.gap * 100:.1f} "
+                "points.",
+                f"لا يمكن أن تتحقق كل القواعد والارتباطات بين ({names}) مع "
+                "نِسب الفئات الحالية؛ سيُستخدم أقرب جدول وقد تبتعد نسبة فئة "
+                f"حتى {component.gap * 100:.1f} نقطة.",
+                hint_en="A small category cannot hold everyone a rule sends "
+                        "to it: relax a rule or raise that category's share.",
+                hint_ar="الفئة الصغيرة لا تتسع لكل من تحوّلهم القاعدة إليها: "
+                        "خفّف القاعدة أو ارفع نسبة هذه الفئة."))
+    for group in joint.oversized:
+        names = ", ".join(variables[vid].name for vid in group)
+        out.append(_d(
+            Severity.WARNING, "LINKED_GROUP_TOO_LARGE",
+            f"The linked variables {names} have too many category "
+            "combinations to draw together, so they will be drawn "
+            "independently.",
+            f"المتغيرات المترابطة ({names}) لها تركيبات فئات أكثر من أن "
+            "تُسحب معًا، فستُسحب مستقلة.",
+            hint_en="Remove a link or a rule, or merge categories.",
+            hint_ar="احذف ارتباطًا أو قاعدة، أو ادمج بعض الفئات."))
 
 
 def _check_group_differences(spec: ModelSpec, variable: Any, shown: str,

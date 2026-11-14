@@ -29,7 +29,7 @@ from semsim.core.spec import (
     Bilingual, Construct, ConstructOrder, ConstructRole, DemographicCategory,
     DemographicKind, DemographicRole, DemographicVariable, Dimension,
     ASSOCIATION_V_MAX, AssociationDirection, AssociationStrength,
-    DemographicAssociation,
+    CategoryRule, DemographicAssociation, RuleKind,
     RESPONDENT_STYLE_PRESETS,
     EffectSize, FitLevel, GROUP_D_MAX, GROUP_ETA_MAX, GroupDifference,
     GroupDirection, GroupEffect, HETEROGENEITY_PRESETS, IndirectEffect, Item,
@@ -259,10 +259,33 @@ _INSTRUCTIONS: Dict[str, Any] = {
         "(older with more experienced); negative puts the last category of "
         "the first with the first category of the second. 'significant' "
         "works as for differences; strength none keeps the two independent.",
-        "Add an association when the user describes one or when it is "
-        "obvious from the categories (age bands and experience bands are "
-        "strongly linked). Leave unrelated variables such as gender and age "
-        "unlinked.",
+        "Add an association when the user describes one or when the "
+        "categories make it likely: age, education, years of experience, job "
+        "level and the kind of respondent almost always go together in real "
+        "samples (older respondents are more educated and more senior; the "
+        "staff of an institution differ in age and education from the people "
+        "it serves), usually weakly or moderately, and age bands with "
+        "experience bands strongly. Leave unrelated variables such as gender "
+        "and age unlinked. An association is a tendency; use 'rules' for what "
+        "cannot happen.",
+        "'rules' (inside 'demographics', next to 'associations') marks "
+        "combinations of two variables' categories that real respondents "
+        "cannot have or seldom have. 'between' names the two variables, "
+        "'categories' gives two lists of exact category labels (the first "
+        "variable's, then the second's), and every combination of a category "
+        "in the first list with one in the second gets 'kind': impossible "
+        "(never occurs), rare (about a sixth as often as chance) or common "
+        "(about three times as often). The variables keep their percents.",
+        "Go through every pair of demographic variables and add a rule "
+        "wherever the meanings make a combination impossible or unlikely: an "
+        "age band too young for a degree, a post, a rank or the years of "
+        "experience (under 20 with a master's or doctorate; an embassy or "
+        "ministry post under 22; more experience than the age allows); a job, "
+        "role or respondent type that needs a qualification; people who never "
+        "travelled having dealt with an embassy or an emergency abroad; a "
+        "category that only applies to one group. Impossible combinations in "
+        "a dataset are the first thing a reader notices. Every category must "
+        "stay possible with at least one category of the other variable.",
     ],
     "defaults": [
         "'sample_size' is required. If the user gives no number, use 300 for "
@@ -306,6 +329,7 @@ _ALLOWED_VALUES: Dict[str, Any] = {
     "demographics.associations.strength": [a.value for a in AssociationStrength
                                            if a is not AssociationStrength.CUSTOM],
     "demographics.associations.direction": [d.value for d in AssociationDirection],
+    "demographics.rules.kind": [k.value for k in RuleKind],
     "fit_target.level": list(_FIT_LEVELS),
     "realism.missing_mechanism": [MissingMechanism.MCAR.value,
                                   MissingMechanism.MAR.value],
@@ -426,10 +450,26 @@ def build_template() -> Dict[str, Any]:
                  "differences": [{"on": "SAT", "size": "small",
                                   "direction": "ascending",
                                   "significant": True}]},
+                {"name": "Age", "label_ar": "العمر", "label_en": "Age",
+                 "level": "ordinal", "role": "descriptive",
+                 "categories": [
+                     {"label_ar": "أقل من 25 سنة", "label_en": "Under 25",
+                      "percent": 20},
+                     {"label_ar": "من 25 إلى 40 سنة", "label_en": "25 to 40",
+                      "percent": 50},
+                     {"label_ar": "أكثر من 40 سنة", "label_en": "Over 40",
+                      "percent": 30},
+                 ]},
             ],
             "associations": [{"between": ["Education", "Sector"],
                               "strength": "weak", "direction": "negative",
+                              "significant": True},
+                             {"between": ["Age", "Education"],
+                              "strength": "weak", "direction": "positive",
                               "significant": True}],
+            "rules": [{"between": ["Age", "Education"],
+                       "categories": [["Under 25"], ["Postgraduate"]],
+                       "kind": "rare"}],
         },
         "fit_target": {"level": "good"},
         "significance": {"alpha": 0.05},
@@ -795,7 +835,7 @@ def _read_construct(reader: _Reader, entry: Dict[str, Any], where: str,
 def _read_demographics(reader: _Reader, spec: ModelSpec, payload: Dict[str, Any],
                        constructs: Dict[str, str], used_names: Dict[str, str]) -> None:
     section = reader.section(payload, "demographics")
-    reader.keys(section, ("exact_quotas", "variables", "associations"),
+    reader.keys(section, ("exact_quotas", "variables", "associations", "rules"),
                 "demographics")
     spec.quota_exact = reader.flag(section, "exact_quotas", "demographics", False)
 
@@ -831,6 +871,74 @@ def _read_demographics(reader: _Reader, spec: ModelSpec, payload: Dict[str, Any]
         _read_control_paths(reader, spec, entry, where, variable, constructs)
         _read_differences(reader, entry, where, variable, constructs)
     _read_associations(reader, spec, section)
+    _read_rules(reader, spec, section)
+
+
+def _read_rules(reader: _Reader, spec: ModelSpec, section: Dict[str, Any]) -> None:
+    variables = {v.name: v for v in spec.demographics}
+    for path, raw in reader.objects(section, "rules", "demographics"):
+        reader.keys(raw, ("between", "categories", "kind"), path)
+        between = raw.get("between")
+        if (not isinstance(between, list) or len(between) != 2
+                or not all(isinstance(name, str) for name in between)):
+            reader.fail(f"{path}.between",
+                        "Give the names of two demographic variables.",
+                        "اذكر اسمي متغيرين ديموغرافيين.")
+            continue
+        names = [name.strip() for name in between]
+        missing = [name for name in names if name not in variables]
+        for name in missing:
+            hint = difflib.get_close_matches(name, list(variables), n=1)
+            more_en = f" Did you mean '{hint[0]}'?" if hint else ""
+            more_ar = f" هل تقصد '{hint[0]}'؟" if hint else ""
+            reader.fail(f"{path}.between",
+                        f"No demographic variable is named '{name}'.{more_en}",
+                        f"لا يوجد متغير ديموغرافي باسم '{name}'.{more_ar}")
+        if missing:
+            continue
+        if names[0] == names[1]:
+            reader.fail(f"{path}.between", "Name two different variables.",
+                        "اذكر متغيرين مختلفين.")
+            continue
+        kind = reader.choice(raw, "kind", path, [k.value for k in RuleKind],
+                             RuleKind.IMPOSSIBLE.value)
+        lists = raw.get("categories")
+        if (not isinstance(lists, list) or len(lists) != 2
+                or not all(isinstance(part, list) and part for part in lists)):
+            reader.fail(f"{path}.categories",
+                        "Give two non-empty lists of category labels, the first "
+                        "variable's and then the second's.",
+                        "اذكر قائمتين غير فارغتين من أسماء الفئات: فئات المتغير "
+                        "الأول ثم فئات الثاني.")
+            continue
+        chosen: List[List[str]] = []
+        for side, (name, labels) in enumerate(zip(names, lists)):
+            variable = variables[name]
+            lookup = {}
+            for category in variable.categories:
+                for text in (category.label.en, category.label.ar):
+                    if text:
+                        lookup[text.strip().casefold()] = category.id
+            ids: List[str] = []
+            for label in labels:
+                found = (lookup.get(label.strip().casefold())
+                         if isinstance(label, str) else None)
+                if found is None:
+                    options = ", ".join(c.label.en or c.label.ar
+                                        for c in variable.categories)
+                    reader.fail(f"{path}.categories[{side}]",
+                                f"'{name}' has no category '{label}'. Use one "
+                                f"of: {options}.",
+                                f"المتغير '{name}' ليس له فئة '{label}'. استخدم "
+                                f"إحدى الفئات: {options}.")
+                elif found not in ids:
+                    ids.append(found)
+            chosen.append(ids)
+        if len(chosen) == 2 and all(chosen):
+            spec.demographic_rules.append(CategoryRule(
+                first=variables[names[0]].id, first_categories=chosen[0],
+                second=variables[names[1]].id, second_categories=chosen[1],
+                kind=RuleKind(kind)))
 
 
 def _read_associations(reader: _Reader, spec: ModelSpec,

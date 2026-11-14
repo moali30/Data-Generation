@@ -13,7 +13,7 @@ semsim/core/spec.py          ModelSpec dataclasses  (DONE — the contract)
         core/compile.py      ModelSpec -> LISREL matrices, fully standardised
         core/implied.py      Sigma(theta), Phi, total/indirect effects, PD repair
         core/validation.py   bilingual diagnostics (identification, Heywood, cycles)
-        core/associations.py Gaussian copula linking demographic variables
+        core/associations.py demographic links and rules, raked into joint tables
 
 semsim/generation/fleishman.py     Fleishman (1978) polynomial coefficients
            generation/vale_maurelli.py  Vale & Maurelli (1983) non-normal MVN
@@ -359,6 +359,9 @@ def realise_population(spec: ModelSpec, seed: int) -> ModelSpec
     #   - paths meant to be significant, and exogenous correlations, move but
     #     keep their sign and at least 75% of their size.
     #   - tail_share of each item's answers is spread over all categories;
+    #   - unless quotas are exact, each demographic variable's shares are
+    #     drawn from a Dirichlet around the planned ones, scaled so a 50%
+    #     share has standard deviation share_sd;
     #   - reverse-worded items get mirrored cut points and a loading
     #     2 * loading_sd weaker (the engine mirrors style-shaped reverse items
     #     itself when variation is off).
@@ -380,19 +383,39 @@ def latent_structure(spec: ModelSpec) -> LatentStructure
     # direction). Unlinked pairs get the maximum-determinant completion
     # (a chain A-B-C implies r_AC = r_AB * r_BC); a set that cannot hold
     # is softened to the nearest positive definite matrix, with a note.
-def term_correlation(...) -> float
-    # Population correlation of two control terms (codes or dummies) of
-    # linked variables; ModelSpec.expanded() writes it into the model.
+def rule_weights(spec, first_id, second_id) -> ndarray | None
+    # k x m odds multipliers of the CategoryRules on a pair: 0 impossible,
+    # RULE_RARE_WEIGHT (0.15) rare, RULE_COMMON_WEIGHT (3) common.
+def rake(table, margins) -> (table, gap)
+    # Iterative proportional fitting (Deming & Stephan, 1940). Zeros stay
+    # zero; odds of margins not fixed are kept; gap > FEASIBLE_GAP means the
+    # margins and zeros cannot hold together.
+def joint_model(spec: ModelSpec) -> JointModel
+    # Variables joined by associations or rules form groups. Each group's
+    # joint table starts from a seed carrying every rule's multipliers and
+    # is raked to every variable's shares and to each association's copula
+    # cross-table (itself multiplied by that pair's rules and raked back to
+    # the shares). Pairs linked only through others keep the seed's odds,
+    # i.e. conditional independence. Cached by a signature of the inputs.
+    # A group with more than MAX_JOINT_CELLS cells is drawn independently.
+def term_correlation(variable_a, term_a, variable_b, term_b, cells) -> float
+    # Population correlation of two control terms (codes or dummies) from
+    # the pair's joint cross-table; ModelSpec.expanded() writes it into the
+    # model.
 def chi_square(codes_a, codes_b, k, m) -> (chi2, df, p, V) | None
 ```
 
 `generation/demographics.draw_demographics_jointly` draws every variable as
-before, then replaces the linked ones with slices of correlated latent
-scores (exact quotas fill by rank). With significance targeting on, the
-scores are redrawn until each link's chi-square test matches its flag.
-The scores travel to `apply_group_differences`, where a linked comparison
-variable's propensity includes `E[latent | linked latents]`, so regrouping
-keeps the association.
+before, then replaces each linked group with draws from its joint table.
+With exact quotas, respondents are then moved one column at a time from
+categories over quota to ones under it, weighted by how much likelier the
+new combination is and never into a zero cell. With significance targeting
+on, a group is redrawn until each association's chi-square test matches its
+flag. `apply_group_differences` regroups a linked comparison variable within
+the strata of the variables linked to it directly, keeping each stratum's
+group counts, so its cross-tables with them (zeros included) stay exactly as
+drawn; the propensity's correlations are sized from the between-group
+variance left inside the strata.
 
 ## `semsim/generation/group_differences.py`
 

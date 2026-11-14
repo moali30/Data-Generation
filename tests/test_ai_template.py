@@ -56,11 +56,15 @@ def test_everything_in_the_document_reaches_the_model():
     assert spec.paths[0].resolved_coefficient() == pytest.approx(0.50)
     assert spec.paths[1].resolved_coefficient() == pytest.approx(0.42)
     assert spec.indirect_effects[0].chain == [c.id for c in spec.constructs]
-    gender, sector, education = spec.demographics
+    gender, sector, education, age = spec.demographics
     assert gender.normalised_proportions() == pytest.approx([0.6, 0.4])
     assert sector.control_paths[0].term == sector.categories[1].id
     assert sector.control_paths[0].resolved_coefficient() == pytest.approx(0.12)
     assert education.role is DemographicRole.COMPARISON
+    rule = spec.demographic_rules[0]
+    assert (rule.first, rule.second) == (age.id, education.id)
+    assert rule.first_categories == [age.categories[0].id]
+    assert rule.second_categories == [education.categories[1].id]
     assert spec.fit_target.level is FitLevel.GOOD
 
 
@@ -172,7 +176,7 @@ def test_coefficient_takes_priority_over_effect():
 def test_imported_model_saves_and_reopens(tmp_path):
     spec = ai.from_payload(filled()).spec
     again = project.load(project.save(spec, tmp_path / "m"))
-    assert [v.name for v in again.demographics] == ["Gender", "Sector", "Education"]
+    assert [v.name for v in again.demographics] == ["Gender", "Sector", "Education", "Age"]
     assert again.degrees_of_freedom() == spec.degrees_of_freedom()
 
 

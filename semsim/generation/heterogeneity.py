@@ -43,6 +43,14 @@ specification and changes four things:
 5. nothing else: paths that must stay null, moderation terms, explicit cut
    points and explicit category proportions are left exactly as given.
 
+The demographic shares move too.  The shares a researcher plans are round
+guesses (60/40, 30/45/25), and the population a real sample comes from never
+matches them exactly, so a sample drawn from them would fit them as closely
+as chance allows and no closer.  Each variable's population shares are drawn
+from a Dirichlet distribution around the planned ones, scaled so a planned
+50% share has a standard deviation of ``share_sd``.  Exact quotas are left
+alone: a quota sample really does hit its planned counts.
+
 A small ``tail_share`` of each item's answers is also spread evenly over the
 categories, so even a strongly skewed item has a few answers at the far end
 of the scale.  A pure Beta-shaped agreement scale leaves "strongly disagree"
@@ -88,7 +96,7 @@ from semsim.core.spec import (
 #: Mixed into the seed so the population has random streams of its own, one
 #: per part, so changing the path variation never moves the item levels.
 _STREAM = 7919
-_LEVELS, _LOADINGS, _PATHS = 1, 2, 3
+_LEVELS, _LOADINGS, _PATHS, _SHARES = 1, 2, 3, 4
 
 #: A draw is cut off at this many standard deviations, so one unlucky item
 #: cannot land at the edge of the scale.
@@ -178,6 +186,7 @@ def realise_population(spec: ModelSpec, seed: int) -> ModelSpec:
     out.heterogeneity.enabled = False
 
     _vary_response_levels(out, settings, population_stream(seed, _LEVELS))
+    _vary_shares(out, settings, population_stream(seed, _SHARES))
 
     baseline = _compile_warnings(spec)
     if baseline is None:
@@ -195,6 +204,40 @@ def realise_population(spec: ModelSpec, seed: int) -> ModelSpec:
     if not _compiles_as_well(out, baseline):
         _restore_structure(out, saved_paths)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Demographic shares
+# --------------------------------------------------------------------------- #
+
+
+def _vary_shares(spec: ModelSpec, settings: HeterogeneitySpec,
+                 rng: np.random.Generator) -> None:
+    """Move every demographic variable's shares around the planned ones.
+
+    A Dirichlet with concentration ``c`` gives a share ``p`` the variance
+    ``p (1 - p) / (c + 1)``, so ``c = 0.25 / share_sd^2 - 1`` puts a planned
+    50% share ``share_sd`` away on average.  A category planned empty stays
+    empty.
+
+    References
+    ----------
+    Kotz, S., Balakrishnan, N., & Johnson, N. L. (2000). *Continuous
+        Multivariate Distributions* (2nd ed., Vol. 1), chapter 49. Wiley.
+    """
+    sd = float(getattr(settings, "share_sd", 0.0) or 0.0)
+    if sd <= 0.0 or spec.quota_exact:
+        return
+    concentration = max(0.25 / (sd * sd) - 1.0, 1.0)
+    for variable in spec.demographics:
+        shares = np.asarray(variable.normalised_proportions(), dtype=float)
+        open_ = shares > 0.0
+        if open_.sum() < 2:
+            continue
+        drawn = np.zeros_like(shares)
+        drawn[open_] = rng.dirichlet(concentration * shares[open_])
+        for category, share in zip(variable.categories, drawn):
+            category.proportion = float(share)
 
 
 # --------------------------------------------------------------------------- #

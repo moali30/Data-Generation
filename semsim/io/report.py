@@ -427,6 +427,10 @@ def _demographics_section(bundle: ReportBundle, lang: str) -> str:
             _t(lang, "المتغير الثاني", "Second variable"): row["variable_b"],
             "χ²": row["chi_square"], "df": row["df"], "p": row["p"],
             "Cramér's V": row["cramers_v"],
+            _t(lang, "تركيبات مستحيلة", "Impossible combinations"): (
+                "" if row.get("impossible_n") is None
+                or row["impossible_n"] != row["impossible_n"]
+                else int(row["impossible_n"])),
         } for _i, row in table.iterrows()]
         pieces.append(heading("الارتباط بين المتغيرات الديموغرافية (كاي تربيع)",
                               "Associations between demographics (chi-square)")

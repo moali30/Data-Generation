@@ -1,8 +1,20 @@
 <div dir="rtl" align="right">
 
-## محرك محاكاة بيانات النمذجة بالمعادلات البنائية — الإصدار 1.7.1
+## محرك محاكاة بيانات النمذجة بالمعادلات البنائية — الإصدار 1.8.0
 
 ملف تنفيذي واحد لويندوز 64-بت. **لا يحتاج تثبيت Python ولا أي تبعيات** — نزّله وشغّله.
+
+### الجديد في 1.8.0
+
+- تركيبات مستحيلة أو نادرة بين الفئات الديموغرافية: كارت جديد في تبويب الديموغرافيا تختار فيه فئات من متغير وفئات من متغير تاني، وتحدد إن كل تركيبة بينهم «مستحيلة» أو «نادرة» (حوالي سدس اللي الصدفة بتديه) أو «شائعة» (حوالي 3 أضعافه). قبل كده كان ممكن يطلع في البيانات ناس أقل من 20 سنة معاهم ماجستير أو دكتوراه، أو موظفين سفارة أقل من 20 سنة، أو اللي ما سافروش خالص بيتواصلوا مع السفارة في الطوارئ بنفس نسبة اللي سافروا.
+- كل المتغيرات المترابطة (بارتباط أو بقاعدة) بقت بتتسحب مع بعض من جدول مشترك واحد، بيتظبط بطريقة التوفيق التناسبي التكراري (IPF) على نسب كل متغير وعلى قوة كل ارتباط. التركيبة المستحيلة بتفضل صفر بالظبط، وده بيشتغل مع المتغيرات الاسمية (زي فئة المستجيب: مواطن، موظف سفارة، موظف خارجية) مش بس المترتبة.
+- قبل كده الطريقة الوحيدة إنك تمنع «أقل من 20 مع دكتوراه» كانت إنك تخلي الارتباط بين العمر والتعليم قوي جدًا (V = 0.50)، وده بيخلي الجدول كله متطرف ومش واقعي. دلوقتي ممكن ارتباط متوسط وخلية مستحيلة في نفس الوقت.
+- لما متغير المقارنة يكون مربوط بقاعدة أو ارتباط، توزيع الفروق بين الفئات بقى بيحصل جوه كل مجموعة من المتغيرات المربوطة بيه، فالقواعد والارتباطات بتفضل زي ما اتسحبت بالظبط، والفروق المطلوبة بتتحقق.
+- الحصص الدقيقة بتتحقق كمان مع القواعد، من غير ما حد يتنقل لتركيبة مستحيلة.
+- نسب المجتمع الديموغرافية بقت بتتفاوت حوالين النسب المدوّرة اللي بتكتبها (60/40)، زي أي مجتمع حقيقي، بدل ما العينة تطلع مسحوبة من نفس النسب بالظبط. إعداد جديد في كارت التباين الواقعي: «تفاوت النسب الديموغرافية» (3 نقاط في المستوى الواقعي)، ومش بيتطبق مع الحصص الدقيقة.
+- جدول الارتباط في النتائج والتقرير بقى فيه كل زوج مربوط بقاعدة، وعمود «تركيبات مستحيلة» بيعد الحالات (لازم يطلع صفر).
+- قالب الذكاء الاصطناعي: مفتاح جديد `rules`، والمساعد بيتوجّه يراجع كل زوج من المتغيرات الديموغرافية ويكتب القواعد من معاني الفئات، ويربط العمر والتعليم والخبرة والوظيفة ونوع المستجيب لما يكونوا ماشيين مع بعض.
+- المشاريع القديمة بتفتح زي ما هي. البيانات المولّدة لمشروع فيه ارتباطات بتختلف عن 1.7.1 لنفس الرقم العشوائي، لأن طريقة السحب اتغيرت.
 
 ### الجديد في 1.7.1
 
@@ -126,9 +138,21 @@
 
 ---
 
-## SEM Data Simulation Engine — v1.7.1
+## SEM Data Simulation Engine — v1.8.0
 
 A single-file Windows 64-bit executable. **No Python installation, no dependencies** — download and run.
+
+### What's new in 1.8.0
+
+- Impossible or rare combinations of demographic categories: a new card on the demographics tab marks categories of one variable and of another, and makes every combination of them impossible, rare (about a sixth of what chance gives) or common (about three times). Before, the data could hold respondents under 20 with a master's or doctorate, embassy staff under 20, and people who never travelled contacting an embassy in an emergency as often as those who did.
+- All linked variables (by an association or a rule) are now drawn together from one joint table, raked by iterative proportional fitting to every variable's shares and every association's strength. An impossible combination stays exactly at zero, and it works for unordered variables (respondent type: citizen, embassy staff, ministry staff), not only ordered ones.
+- Before, the only way to keep "under 20 with a doctorate" out was a very strong age-education link (V = 0.50), which pushes the whole table to an unrealistic extreme. A moderate link and an impossible cell can now go together.
+- A comparison variable linked by a rule or an association is regrouped for its planned differences within the strata of the variables linked to it, so the rules and associations stay exactly as drawn and the differences are still reached.
+- Exact quotas are met with rules too, without moving anyone into an impossible combination.
+- The population's demographic shares now scatter around the round shares you enter (60/40), as a real population does, instead of the sample being drawn from exactly those shares. New setting in the real-world variation card: "Scatter of demographic shares" (3 points at the realistic level); not used with exact quotas.
+- The association table in the results and the report lists every pair a rule links, with an "Impossible combinations" column counting the cases (it should read zero).
+- AI template: new `rules` key; the assistant is told to go through every pair of demographic variables and write rules from what the categories mean, and to link age, education, experience, job level and respondent type when they go together.
+- Older projects open as they were. A project with associations generates different data from 1.7.1 for the same seed, because the draw changed.
 
 ### What's new in 1.7.1
 

@@ -276,7 +276,7 @@ def generate_dataset(spec: ModelSpec, *, n: Optional[int] = None,
         # or ANOVA on them finds the differences the researcher planned.
         from semsim.generation.group_differences import apply_group_differences
         demographics, notes = apply_group_differences(spec, data, demographics,
-                                                      actual_seed, drawn=drawn)
+                                                      actual_seed)
         warnings.extend(notes)
     careless = _add_careless(spec, items_cm, y_star, data, demographics,
                              n_cases, actual_seed, noise_report)

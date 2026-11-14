@@ -425,6 +425,22 @@ QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled,
 QSpinBox::down-arrow:off, QDoubleSpinBox::down-arrow:off {{ image: url("{down_off}"); }}
 
 QComboBox:hover {{ border-color: {c.text_muted}; }}
+QToolButton[role="picker"], QToolButton[role="picker-empty"] {{
+    background: {c.surface};
+    color: {c.text};
+    border: 1px solid {c.border};
+    border-radius: 6px;
+    padding: 4px 26px;
+    min-height: 22px;
+}}
+QToolButton[role="picker-empty"] {{ border-color: {c.danger}; color: {c.text_muted}; }}
+QToolButton[role="picker"]:hover, QToolButton[role="picker-empty"]:hover {{
+    border-color: {c.text_muted}; background: {c.surface};
+}}
+QToolButton[role="picker"]::menu-indicator, QToolButton[role="picker-empty"]::menu-indicator {{
+    image: url("{down}"); width: 12px; height: 12px;
+    subcontrol-origin: padding; subcontrol-position: center right; right: 8px;
+}}
 QComboBox::drop-down {{
     subcontrol-origin: border;
     subcontrol-position: center right;

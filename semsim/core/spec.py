@@ -246,6 +246,26 @@ class AssociationDirection(str, Enum):
 ASSOCIATION_V_MAX = 0.90
 
 
+class RuleKind(str, Enum):
+    """How often a combination of two variables' categories occurs."""
+
+    IMPOSSIBLE = "impossible"   # never: under 20 with a doctorate
+    RARE = "rare"               # far less often than chance would give
+    COMMON = "common"           # more often than chance would give
+
+    @property
+    def weight(self) -> float:
+        """Odds of the combination relative to what it would be otherwise."""
+        return {RuleKind.IMPOSSIBLE: 0.0, RuleKind.RARE: RULE_RARE_WEIGHT,
+                RuleKind.COMMON: RULE_COMMON_WEIGHT}[self]
+
+
+#: A rare combination occurs about a sixth as often as it would otherwise,
+#: a common one about three times as often.
+RULE_RARE_WEIGHT = 0.15
+RULE_COMMON_WEIGHT = 3.0
+
+
 class PowerMethod(str, Enum):
     RMSEA_CLOSE_FIT = "rmsea_close_fit"   # MacCallum, Browne & Sugawara (1996)
     SATORRA_SARIS = "satorra_saris"       # power for a single parameter
@@ -555,16 +575,17 @@ class NoiseSpec:
 
 
 #: The named amounts of real-world variation, as ``(construct_level_sd,
-#: item_level_sd, item_spread_sd, loading_sd, path_sd, tail_share)``.
-#: ``realistic`` is what a published questionnaire study typically shows:
-#: construct means a few tenths of a point apart on a five-point scale, item
-#: means within a construct a tenth or two apart, loadings and paths a few
-#: hundredths away from the values the researcher planned, and a few answers
-#: at the far end of even a strongly skewed item.
+#: item_level_sd, item_spread_sd, loading_sd, path_sd, tail_share,
+#: share_sd)``.  ``realistic`` is what a published questionnaire study
+#: typically shows: construct means a few tenths of a point apart on a
+#: five-point scale, item means within a construct a tenth or two apart,
+#: loadings and paths a few hundredths away from the values the researcher
+#: planned, a few answers at the far end of even a strongly skewed item, and
+#: demographic shares a few points away from the round figures planned.
 HETEROGENEITY_PRESETS: Dict[str, Tuple[float, ...]] = {
-    "mild": (0.15, 0.08, 0.05, 0.03, 0.015, 0.025),
-    "realistic": (0.30, 0.15, 0.10, 0.05, 0.03, 0.05),
-    "strong": (0.45, 0.25, 0.15, 0.08, 0.05, 0.08),
+    "mild": (0.15, 0.08, 0.05, 0.03, 0.015, 0.025, 0.015),
+    "realistic": (0.30, 0.15, 0.10, 0.05, 0.03, 0.05, 0.03),
+    "strong": (0.45, 0.25, 0.15, 0.08, 0.05, 0.08, 0.05),
 }
 
 
@@ -579,7 +600,8 @@ class HeterogeneitySpec:
     These settings draw one population around the specification instead; see
     :mod:`semsim.generation.heterogeneity`.  The first five values are
     standard deviations: three on the z-scale of the latent response, two on
-    the standardised coefficient.  ``tail_share`` is a proportion.
+    the standardised coefficient.  ``tail_share`` is a proportion, and
+    ``share_sd`` a standard deviation on the proportion scale.
     """
 
     enabled: bool = True
@@ -600,6 +622,11 @@ class HeterogeneitySpec:
     #: a strongly skewed item has a few answers at the far end of the scale,
     #: as every real sample does.
     tail_share: float = 0.05
+    #: The population's demographic shares scatter around the planned ones:
+    #: the standard deviation of a planned 50% share.  The planned shares are
+    #: a researcher's round guesses; the population a sample comes from is
+    #: never exactly 60/40.  Not used when quotas are filled exactly.
+    share_sd: float = 0.03
 
     def apply_preset(self, name: str) -> None:
         """Set the amounts from a named preset, or switch off for ``none``."""
@@ -611,7 +638,8 @@ class HeterogeneitySpec:
             return
         self.enabled = True
         (self.construct_level_sd, self.item_level_sd, self.item_spread_sd,
-         self.loading_sd, self.path_sd, self.tail_share) = values
+         self.loading_sd, self.path_sd, self.tail_share,
+         self.share_sd) = values
 
     def preset_name(self) -> str:
         """The preset these settings match, ``none``, or ``custom``."""
@@ -619,7 +647,7 @@ class HeterogeneitySpec:
             return "none"
         current = (self.construct_level_sd, self.item_level_sd,
                    self.item_spread_sd, self.loading_sd, self.path_sd,
-                   self.tail_share)
+                   self.tail_share, self.share_sd)
         for name, values in HETEROGENEITY_PRESETS.items():
             if all(abs(a - b) < 1e-9 for a, b in zip(current, values)):
                 return name
@@ -919,6 +947,28 @@ class DemographicAssociation:
                 and self.strength is not AssociationStrength.NONE)
 
 
+@dataclass
+class CategoryRule:
+    """Combinations of two variables' categories that are impossible or unusual.
+
+    Real respondents under 20 do not hold a doctorate, embassy staff are not
+    teenagers, and people who never travelled rarely needed an embassy
+    abroad.  A rule names some categories of one variable and some of
+    another, and says every combination of the two is impossible, rare or
+    common.  The variables keep their shares: the cases a rule takes out of
+    a combination go to the combinations still open.
+    """
+
+    id: str = field(default_factory=lambda: _new_id("dr"))
+    first: str = ""         # demographic variable id
+    #: Category ids of the first variable.
+    first_categories: List[str] = field(default_factory=list)
+    second: str = ""        # demographic variable id
+    #: Category ids of the second variable.
+    second_categories: List[str] = field(default_factory=list)
+    kind: RuleKind = RuleKind.IMPOSSIBLE
+
+
 @dataclass(frozen=True)
 class DemographicTerm:
     """One column a demographic variable contributes to a regression.
@@ -1043,6 +1093,8 @@ class ModelSpec:
     #: Pairs of demographic variables that go together.
     demographic_associations: List[DemographicAssociation] = field(
         default_factory=list)
+    #: Combinations of categories that are impossible, rare or common.
+    demographic_rules: List[CategoryRule] = field(default_factory=list)
 
     # ------------------------------------------------------------------ #
     # Demographics and the model they enter
@@ -1162,10 +1214,10 @@ class ModelSpec:
                         coefficient_is_manual=path.coefficient_is_manual,
                         target_significant=path.target_significant))
 
-        linked = None
-        if self.demographic_associations:
-            from semsim.core.associations import latent_structure, term_correlation
-            linked = latent_structure(self)
+        joint = None
+        if self.demographic_associations or self.demographic_rules:
+            from semsim.core.associations import joint_model, term_correlation
+            joint = joint_model(self)
         for a, first in enumerate(term_ids):
             for second in term_ids[a + 1:]:
                 correlation = 0.0
@@ -1174,14 +1226,14 @@ class ModelSpec:
                     pa, pb = shares[first][1], shares[second][1]
                     denominator = max((1.0 - pa) * (1.0 - pb), 1e-12)
                     correlation = max(-math.sqrt(pa * pb / denominator), -0.999)
-                elif linked is not None:
-                    # Associated variables: their terms correlate as their
+                elif joint is not None:
+                    # Linked variables: their terms correlate as their
                     # cross-table says, which the data will show.
                     (va, ta), (vb, tb) = sources[first], sources[second]
-                    i, j = linked.index(va.id), linked.index(vb.id)
-                    if va.id != vb.id and i is not None and j is not None:
-                        correlation = term_correlation(
-                            va, ta, vb, tb, float(linked.matrix[i, j]))
+                    cells = (joint.pair_table(va.id, vb.id)
+                             if va.id != vb.id else None)
+                    if cells is not None:
+                        correlation = term_correlation(va, ta, vb, tb, cells)
                 out.latent_covariances.append(LatentCovariance(
                     construct_a=first, construct_b=second,
                     correlation=correlation))
@@ -1665,6 +1717,71 @@ class ModelSpec:
         self.demographic_associations.append(association)
         return association
 
+    def add_demographic_rule(
+        self,
+        first: "DemographicVariable | str",
+        first_categories: Sequence[str],
+        second: "DemographicVariable | str",
+        second_categories: Sequence[str],
+        *,
+        kind: RuleKind = RuleKind.IMPOSSIBLE,
+    ) -> CategoryRule:
+        """Mark combinations of two variables' categories (ids, names or labels).
+
+        Categories are given by id or by their Arabic or English label.
+        """
+        def resolve(ref: "DemographicVariable | str") -> Optional[DemographicVariable]:
+            if isinstance(ref, DemographicVariable):
+                return ref
+            for variable in self.demographics:
+                if ref in (variable.id, variable.name):
+                    return variable
+            return None
+
+        def categories(variable: Optional[DemographicVariable],
+                       refs: Sequence[str]) -> List[str]:
+            if variable is None:
+                return [str(r) for r in refs]
+            out: List[str] = []
+            for ref in refs:
+                for category in variable.categories:
+                    if ref in (category.id, category.label.ar, category.label.en):
+                        out.append(category.id)
+                        break
+                else:
+                    out.append(str(ref))
+            return out
+
+        a, b = resolve(first), resolve(second)
+        rule = CategoryRule(
+            first=a.id if a is not None else str(first),
+            first_categories=categories(a, first_categories),
+            second=b.id if b is not None else str(second),
+            second_categories=categories(b, second_categories),
+            kind=kind)
+        self.demographic_rules.append(rule)
+        return rule
+
+    def prune_demographic_rules(self) -> None:
+        """Drop rules on variables that are gone and categories that are gone.
+
+        A rule left with no category on one side is kept, so an editor can
+        finish choosing; it simply has no effect until it names one.
+        """
+        variables = {v.id: v for v in self.demographics}
+        kept: List[CategoryRule] = []
+        for rule in self.demographic_rules:
+            a, b = variables.get(rule.first), variables.get(rule.second)
+            if a is None or b is None:
+                continue
+            ids_a = {c.id for c in a.categories}
+            ids_b = {c.id for c in b.categories}
+            rule.first_categories = [c for c in rule.first_categories if c in ids_a]
+            rule.second_categories = [c for c in rule.second_categories
+                                      if c in ids_b]
+            kept.append(rule)
+        self.demographic_rules = kept
+
     def ensure_unique_item_names(self) -> None:
         """Make every exported column name unique and syntactically safe."""
         seen: Dict[str, int] = {}
@@ -1717,5 +1834,6 @@ __all__ = [
     "GROUP_ETA_MAX", "AssociationStrength", "AssociationDirection",
     "RespondentStyleSpec", "RESPONDENT_STYLE_PRESETS",
     "DemographicAssociation", "ASSOCIATION_V_MAX",
+    "RuleKind", "CategoryRule", "RULE_RARE_WEIGHT", "RULE_COMMON_WEIGHT",
     "DemographicTerm", "DemographicVariable", "ControlPath",
 ]

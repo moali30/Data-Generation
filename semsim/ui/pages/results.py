@@ -430,6 +430,13 @@ class ResultsPage(StagePage):
                                          pd.DataFrame()))
         if not associations.empty:
             associations["significant"] = associations["significant"].map(yes_no)
+            if "impossible_n" in associations.columns:
+                if associations["impossible_n"].isna().all():
+                    associations = associations.drop(columns=["impossible_n"])
+                else:
+                    associations["impossible_n"] = associations[
+                        "impossible_n"].map(
+                            lambda v: "" if v != v else str(int(v)))
         comparisons = _localise(analysis.comparisons)
         if not comparisons.empty:
             comparisons["test"] = comparisons["test"].map(

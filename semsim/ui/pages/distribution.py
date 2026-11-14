@@ -398,9 +398,14 @@ class DistributionPage(StagePage):
             lambda _v: self._on_variation_amounts())
         card.add(Field("d.variation.tail", self.tail_share,
                        hint_key="d.variation.tail.hint"))
+        self.share_sd = percent_spin(0.0, maximum=0.15)
+        self.share_sd.valueChanged.connect(
+            lambda _v: self._on_variation_amounts())
+        card.add(Field("d.variation.shares", self.share_sd,
+                       hint_key="d.variation.shares.hint"))
         self._variation_editors = [
             self.construct_level_sd, self.item_level_sd, self.item_spread_sd,
-            self.loading_sd, self.path_sd, self.tail_share,
+            self.loading_sd, self.path_sd, self.tail_share, self.share_sd,
         ]
 
     def _on_variation_preset(self, level: object) -> None:
@@ -427,6 +432,7 @@ class DistributionPage(StagePage):
         settings.loading_sd = float(self.loading_sd.value())
         settings.path_sd = float(self.path_sd.value())
         settings.tail_share = percent_value(self.tail_share)
+        settings.share_sd = percent_value(self.share_sd)
         with self.quiet():
             self.variation.set_value(settings.preset_name())
         self._update_variation_gating()
@@ -442,6 +448,7 @@ class DistributionPage(StagePage):
             self.loading_sd.setValue(settings.loading_sd)
             self.path_sd.setValue(settings.path_sd)
             self.tail_share.setValue(settings.tail_share * 100.0)
+            self.share_sd.setValue(settings.share_sd * 100.0)
         self._update_variation_gating()
 
     def _update_variation_gating(self) -> None:

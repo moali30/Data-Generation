@@ -74,6 +74,15 @@ anything.
   العينات الحقيقية، كالعمر وسنوات الخبرة، بقوة تحددها بمعامل كرامر V. تُقطع
   فئات كل متغير من درجة كامنة مرتبطة بدرجات المتغيرات الأخرى (رابطة جاوس)،
   فيحتفظ كل متغير بنسب فئاته ويظهر الارتباط في اختبار كاي تربيع.
+- **تركيبات مستحيلة أو نادرة.** لا أحد أقل من 20 سنة يحمل الدكتوراه، ولا
+  موظف سفارة في سن المراهقة. تحدد فئات من متغيرين وتجعل كل تركيبة بينها
+  مستحيلة أو نادرة أو شائعة، فتُكتب كل المتغيرات المترابطة جدولًا مشتركًا
+  واحدًا يُضبط بالتوفيق التناسبي التكراري (Deming & Stephan, 1940) على نسب كل
+  متغير وعلى قوة كل ارتباط، والخلايا المستحيلة تبقى صفرًا حتى بعد توزيع
+  الفروق بين الفئات. وقالب الذكاء الاصطناعي يكتب هذه القواعد من معاني الفئات.
+- **نسب ديموغرافية غير مطابقة للتقدير المدوّر.** النسب التي يكتبها الباحث
+  تقديرات (60/40)، ومجتمع العينة لا يطابقها تمامًا، لذا تتفاوت نسب المجتمع
+  حولها قليلًا (توزيع ديريشليه) ما لم تكن الحصص دقيقة.
 - **أسلوب إجابة لكل مستجيب.** يأخذ كل مستجيب ميلًا ثابتًا في كل الأسئلة:
   إلى الطرفين أو إلى المنتصف، وإلى الموافقة أيًّا كانت صياغة العبارة
   (Baumgartner & Steenkamp, 2001)، فيضيف ذلك تباين الطريقة الصغير الذي
@@ -183,6 +192,18 @@ a Monte Carlo study.
   Each variable's categories are cut from a latent score correlated with
   the others' (a Gaussian copula), so every variable keeps its shares and
   the chi-square test shows the link.
+- **Impossible and rare combinations.** Nobody under 20 holds a doctorate
+  and no teenager works at an embassy. Mark categories of two variables and
+  make every combination of them impossible, rare or common; each group of
+  linked variables becomes one joint table, raked by iterative proportional
+  fitting (Deming & Stephan, 1940) to every variable's shares and every
+  association's strength. Impossible cells stay empty, even after the
+  groups are regrouped for planned differences, and the AI template writes
+  these rules from what the categories mean.
+- **Shares that are not the round guesses.** The shares a researcher plans
+  are guesses (60/40), and the population a sample comes from never matches
+  them exactly, so its shares scatter a little around them (a Dirichlet
+  draw) unless quotas are exact.
 - **Respondent answering styles.** Each respondent keeps one tendency
   across all the items: towards the ends or the middle of the scale, and
   towards agreeing whatever the wording (Baumgartner & Steenkamp, 2001),
@@ -272,6 +293,9 @@ simulated is the model you re-estimate.
   value. *Psychometrika, 57*, 357–369.
 - Fleishman, A. I. (1978). A method for simulating non-normal distributions.
   *Psychometrika, 43*, 521–532.
+- Deming, W. E., & Stephan, F. F. (1940). On a least squares adjustment
+  of a sampled frequency table when the expected marginal totals are
+  known. *Annals of Mathematical Statistics, 11*, 427–444.
 - Embretson, S. E., & Reise, S. P. (2000). *Item Response Theory for
   Psychologists*. Erlbaum.
 - Hu, L., & Bentler, P. M. (1999). Cutoff criteria for fit indexes in

@@ -6,8 +6,10 @@ The demographics tab of stage 1.
 Each variable is one card: its name, its measurement level and its role at the
 top, then its categories with their percentages, and, for a control variable,
 the paths it sends into the model, or, for a comparison variable, how its
-groups differ on the constructs.  A last card links pairs of variables that
-go together, such as age and experience.  A running total under the percentages
+groups differ on the constructs.  A card links pairs of variables that go
+together, such as age and experience, and a last one marks combinations of
+categories that are impossible or rare, such as under 20 with a doctorate.
+A running total under the percentages
 turns red until they reach 100, because a quota that does not add up is the
 mistake this screen most needs to catch while it is being made.
 """
@@ -16,16 +18,18 @@ from __future__ import annotations
 
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QToolButton,
-    QVBoxLayout, QWidget,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QSizePolicy,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 from semsim.core.spec import (
     ASSOCIATION_V_MAX, GROUP_D_MAX, GROUP_ETA_MAX, AssociationDirection,
-    AssociationStrength, Bilingual, ControlPath, DemographicAssociation,
-    DemographicCategory, DemographicKind, DemographicRole, DemographicVariable,
-    EffectSize, GroupDifference, GroupDirection, GroupEffect, ModelSpec,
+    AssociationStrength, Bilingual, CategoryRule, ControlPath,
+    DemographicAssociation, DemographicCategory, DemographicKind,
+    DemographicRole, DemographicVariable, EffectSize, GroupDifference,
+    GroupDirection, GroupEffect, ModelSpec, RuleKind,
 )
 from semsim.ui import theme
 from semsim.ui.i18n import STRINGS, translator
@@ -121,6 +125,82 @@ def together_choices(spec: ModelSpec, association: DemographicAssociation
                 b=second.categories[0].label.get(lang)))]
 
 
+class _StayOpenMenu(QMenu):
+    """A menu of check boxes that stays open while they are ticked."""
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt override
+        action = self.activeAction()
+        if action is not None and action.isEnabled() and action.isCheckable():
+            action.trigger()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class CategoryPicker(QToolButton):
+    """A button that opens a list of a variable's categories to tick."""
+
+    #: Emitted with the ids of the ticked categories, in list order.
+    changed = Signal(list)
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding,
+                           QSizePolicy.Policy.Fixed)
+        self._menu = _StayOpenMenu(self)
+        self.setMenu(self._menu)
+        self._variable: Optional[DemographicVariable] = None
+        self._chosen: List[str] = []
+
+    def set_categories(self, variable: Optional[DemographicVariable],
+                       chosen: Sequence[str]) -> None:
+        """Show ``variable``'s categories with ``chosen`` (ids) ticked."""
+        self._variable = variable
+        self._chosen = list(chosen)
+        self._menu.clear()
+        lang = translator.language
+        for category in (variable.categories if variable is not None else []):
+            action = self._menu.addAction(category.label.get(lang)
+                                          or category.label.en)
+            action.setCheckable(True)
+            action.setChecked(category.id in self._chosen)
+            action.setData(category.id)
+            action.toggled.connect(self._on_toggled)
+        self._show()
+
+    def chosen(self) -> List[str]:
+        return list(self._chosen)
+
+    def sizeHint(self):  # noqa: N802 - Qt override
+        # A long list of ticked categories must not widen its column past
+        # the combos beside it; the full list is in the tooltip.
+        hint = super().sizeHint()
+        hint.setWidth(min(hint.width(), self.fontMetrics().averageCharWidth() * 8
+                          + 60))
+        return hint
+
+    def minimumSizeHint(self):  # noqa: N802 - Qt override
+        return self.sizeHint()
+
+    def _on_toggled(self, _checked: bool) -> None:
+        self._chosen = [str(action.data()) for action in self._menu.actions()
+                        if action.isChecked()]
+        self._show()
+        self.changed.emit(self.chosen())
+
+    def _show(self) -> None:
+        lang = translator.language
+        names = [c.label.get(lang) or c.label.en
+                 for c in (self._variable.categories if self._variable else [])
+                 if c.id in self._chosen]
+        text = ("، " if lang == "ar" else ", ").join(names)
+        self.setText(text or translator.t("dem.rule.choose"))
+        self.setToolTip(text)
+        theme.set_role(self, "picker" if names else "picker-empty")
+
+
 class DemographicsEditor(QWidget):
     """Define demographic variables, their quotas and their roles."""
 
@@ -171,6 +251,15 @@ class DemographicsEditor(QWidget):
         self.scroll.add(self.associations_card)
         self._association_list: Optional[RowList] = None
         self._together_combos: List[Tuple[IdCombo, DemographicAssociation]] = []
+        self.rules_card = Card("dem.rules_card")
+        self.rules_card.add(TKey("dem.rule.hint", role="hint"))
+        self.rules_host = QWidget()
+        self.rules_layout = QVBoxLayout(self.rules_host)
+        self.rules_layout.setContentsMargins(0, 0, 0, 0)
+        self.rules_card.add(self.rules_host)
+        self.scroll.add(self.rules_card)
+        self._rule_list: Optional[RowList] = None
+        self._rule_pickers: List[Tuple[CategoryPicker, CategoryRule, bool]] = []
         self.scroll.add_stretch()
 
         translator.language_changed.connect(lambda _l: self.rebuild())
@@ -206,6 +295,7 @@ class DemographicsEditor(QWidget):
                 self.cards_layout.addWidget(card)
             self.empty.setVisible(not self.spec.demographics)
             self._build_associations()
+            self._build_rules()
         finally:
             self._updating = False
 
@@ -270,6 +360,7 @@ class DemographicsEditor(QWidget):
         self.spec.demographic_associations = [
             a for a in self.spec.demographic_associations
             if variable.id not in (a.first, a.second)]
+        self.spec.prune_demographic_rules()
         self.edit(structural=True)
 
     # ------------------------------------------------------------------ #
@@ -432,6 +523,7 @@ class DemographicsEditor(QWidget):
                          category: DemographicCategory) -> None:
         variable.categories = [c for c in variable.categories if c is not category]
         variable.reconcile_control_paths()
+        self.spec.prune_demographic_rules()
         self.edit(structural=True)
 
     # ------------------------------------------------------------------ #
@@ -691,6 +783,10 @@ class DemographicsEditor(QWidget):
         for combo, association in self._together_combos:
             combo.set_choices(together_choices(self.spec, association),
                               keep=association.direction.value)
+        for picker, rule, first in self._rule_pickers:
+            picker.set_categories(
+                self.spec.demographic(rule.first if first else rule.second),
+                rule.first_categories if first else rule.second_categories)
 
     def _build_associations(self) -> None:
         if self._association_list is not None:
@@ -798,6 +894,107 @@ class DemographicsEditor(QWidget):
             a for a in self.spec.demographic_associations if a is not association]
         self.edit(structural=True)
 
+    # ------------------------------------------------------------------ #
+    # Rules on combinations of categories
+    # ------------------------------------------------------------------ #
 
-__all__ = ["DemographicsEditor", "TEMPLATES", "direction_choices",
-           "term_choices", "together_choices"]
+    def _build_rules(self) -> None:
+        if self._rule_list is not None:
+            self.rules_layout.removeWidget(self._rule_list)
+            self._rule_list.setParent(None)
+            self._rule_list.deleteLater()
+        self._rule_pickers = []
+        rows = RowList("dem.add_rule", empty_key="dem.no_rules")
+        rows.set_header([("dem.rule.first", 3), ("dem.rule.first_categories", 4),
+                         ("dem.rule.second", 3), ("dem.rule.second_categories", 4),
+                         ("dem.rule.kind", 3)])
+        for rule in self.spec.demographic_rules:
+            rows.add_row(self._rule_row(rule))
+        rows.add_button.clicked.connect(self._add_rule)
+        if len(self.spec.demographics) < 2:
+            rows.set_add_blocked("dem.block.two_variables")
+        self.rules_layout.addWidget(rows)
+        self._rule_list = rows
+
+    def _add_rule(self) -> None:
+        variables = self.spec.demographics
+        if len(variables) < 2:
+            return
+        first, second = variables[0], variables[1]
+        self.spec.demographic_rules.append(CategoryRule(
+            first=first.id,
+            first_categories=[first.categories[0].id] if first.categories else [],
+            second=second.id,
+            second_categories=[second.categories[-1].id] if second.categories else [],
+            kind=RuleKind.IMPOSSIBLE))
+        self.edit(structural=True)
+
+    def _rule_row(self, rule: CategoryRule) -> Row:
+        row = Row()
+        choices = self._variable_choices()
+        first = IdCombo()
+        first.set_choices(choices, keep=rule.first)
+        row.add(first, 3)
+        first_categories = CategoryPicker()
+        first_categories.set_categories(self.spec.demographic(rule.first),
+                                        rule.first_categories)
+        self._rule_pickers.append((first_categories, rule, True))
+        row.add(first_categories, 4)
+        second = IdCombo()
+        second.set_choices(choices, keep=rule.second)
+        row.add(second, 3)
+        second_categories = CategoryPicker()
+        second_categories.set_categories(self.spec.demographic(rule.second),
+                                         rule.second_categories)
+        self._rule_pickers.append((second_categories, rule, False))
+        row.add(second_categories, 4)
+        kind = EnumCombo(RuleKind, "rkind")
+        kind.set_value(rule.kind)
+        row.add(kind, 3)
+        row.add_delete_button()
+
+        def starting(variable: Optional[DemographicVariable]) -> List[str]:
+            return [variable.categories[0].id] if variable and variable.categories else []
+
+        def on_first(chosen: str) -> None:
+            rule.first = chosen
+            rule.first_categories = starting(self.spec.demographic(chosen))
+            first_categories.set_categories(self.spec.demographic(chosen),
+                                            rule.first_categories)
+            self.edit()
+
+        def on_second(chosen: str) -> None:
+            rule.second = chosen
+            rule.second_categories = starting(self.spec.demographic(chosen))
+            second_categories.set_categories(self.spec.demographic(chosen),
+                                             rule.second_categories)
+            self.edit()
+
+        def on_first_categories(ids: list) -> None:
+            rule.first_categories = list(ids)
+            self.edit()
+
+        def on_second_categories(ids: list) -> None:
+            rule.second_categories = list(ids)
+            self.edit()
+
+        def on_kind(chosen: RuleKind) -> None:
+            rule.kind = chosen
+            self.edit()
+
+        first.value_changed.connect(on_first)
+        second.value_changed.connect(on_second)
+        first_categories.changed.connect(on_first_categories)
+        second_categories.changed.connect(on_second_categories)
+        kind.value_changed.connect(on_kind)
+        row.removed.connect(lambda _r: self._remove_rule(rule))
+        return row
+
+    def _remove_rule(self, rule: CategoryRule) -> None:
+        self.spec.demographic_rules = [r for r in self.spec.demographic_rules
+                                       if r is not rule]
+        self.edit(structural=True)
+
+
+__all__ = ["CategoryPicker", "DemographicsEditor", "TEMPLATES",
+           "direction_choices", "term_choices", "together_choices"]
