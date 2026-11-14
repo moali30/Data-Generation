@@ -47,6 +47,8 @@ class ReportBundle:
     calibration: Any = None
     generated_at: Optional[str] = None
     demographics: Any = None
+    pls: Any = None                # PlsReport
+    quality: Any = None            # QualityReport
 
     def timestamp(self) -> str:
         return self.generated_at or datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -464,7 +466,7 @@ def _demographics_section(bundle: ReportBundle, lang: str) -> str:
         pieces.append(heading("ثبات النموذج عبر المجموعات",
                               "Multi-group invariance")
                       + _table(pd.DataFrame(rows), lang=lang))
-    return _section("8", _t(lang, "الديموغرافيا والمتغيرات الضابطة",
+    return _section("9", _t(lang, "الديموغرافيا والمتغيرات الضابطة",
                             "Demographics and controls"),
                     "".join(pieces), "Demographics & Control Variables")
 
@@ -752,6 +754,91 @@ def _validation_section(bundle: ReportBundle, lang: str) -> str:
                     "".join(pieces), "Validation & Fit Output")
 
 
+#: PLS-SEM tables in the report: key, Arabic title, English title.
+_PLS_TABLES = [
+    ("pls.reliability", "الثبات والصدق التقاربي", "Reliability and convergent validity"),
+    ("pls.outer", "التشبعات والأوزان الخارجية", "Outer loadings and weights"),
+    ("pls.fornell", "معيار فورنيل-لاركر", "Fornell-Larcker criterion"),
+    ("pls.htmt", "مصفوفة HTMT", "HTMT matrix"),
+    ("pls.htmt_ci", "HTMT وحدّه العلوي (بوتستراب)", "HTMT with its bootstrap upper bound"),
+    ("pls.cross", "التشبعات المتقاطعة", "Cross-loadings"),
+    ("pls.inner_vif", "VIF الداخلي", "Inner VIF"),
+    ("pls.paths", "معاملات المسارات و f²", "Path coefficients and f²"),
+    ("pls.r2", "R² و Q²", "R² and Q²"),
+    ("pls.indirect", "الآثار غير المباشرة", "Specific indirect effects"),
+    ("pls.total", "الآثار الكلية", "Total effects"),
+    ("pls.fit", "مطابقة النموذج", "Model fit"),
+    ("pls.predict", "PLSpredict (المؤشرات)", "PLSpredict (indicators)"),
+    ("pls.predict_lv", "PLSpredict (المتغيرات)", "PLSpredict (constructs)"),
+    ("pls.collinearity", "VIF التداخل الكامل", "Full collinearity VIF"),
+]
+
+
+def _pls_section(bundle: ReportBundle, lang: str) -> str:
+    report = bundle.pls
+    if report is None:
+        return ""
+    pieces: List[str] = []
+    gof = getattr(report, "gof", float("nan"))
+    pieces.append(
+        f'<p class="note">N = {_esc(report.n)}, '
+        f'{_esc(_t(lang, "عينات البوتستراب", "bootstrap samples"))} = '
+        f'{_esc(report.bootstrap_samples)}, '
+        f'{_esc(_t(lang, "التكرارات", "iterations"))} = {_esc(report.iterations)}'
+        + (f", GoF = {_num(gof, 3)}" if np.isfinite(gof) else "") + "</p>")
+    tables = report.tables()
+    for key, ar, en in _PLS_TABLES:
+        frame = tables.get(key)
+        if key in ("pls.fornell", "pls.htmt"):
+            frame = _reset_index(frame)
+        if frame is None or frame.empty:
+            continue
+        pieces.append(f"<h3>{_esc(_t(lang, ar, en))}</h3>"
+                      + _table(frame, lang=lang, max_rows=80,
+                               verdict_columns=("verdict", "requested",
+                                                "realised"),
+                               p_columns=("p", "weight_p", "r2_p",
+                                          "direct_p", "total_indirect_p")))
+    return _section("7", _t(lang, "تحليل PLS-SEM", "PLS-SEM analysis"),
+                    "".join(pieces), "SmartPLS-style assessment")
+
+
+def _quality_section(bundle: ReportBundle, lang: str) -> str:
+    report = bundle.quality
+    if report is None:
+        return ""
+    pieces: List[str] = []
+    try:
+        summary = report.summary()
+        table = report.table()
+    except Exception:
+        return ""
+    pieces.append(_table(summary, lang=lang))
+    failures = (table[table["verdict"] == "fail"] if not table.empty
+                else pd.DataFrame())
+    if failures.empty:
+        pieces.append(f'<p class="note">{_chip("pass", lang)} '
+                      + _esc(_t(lang, "اجتازت البيانات كل فحوص الجودة المطلوبة.",
+                                "The data pass every quality check asked for."))
+                      + "</p>")
+    else:
+        pieces.append(f'<h3>{_esc(_t(lang, "الفحوص التي لم تجتز", "Checks that failed"))}</h3>'
+                      + _table(failures, lang=lang))
+    for note in getattr(report, "notes", []) or []:
+        # Notes are written "English | Arabic".
+        parts = str(note).split(" | ", 1)
+        text = parts[1] if (len(parts) == 2 and lang == "ar") else parts[0]
+        pieces.append(f'<p class="note">{_esc(text)}</p>')
+    adjustments = getattr(bundle.calibration, "quality_adjustments", None)
+    if isinstance(adjustments, pd.DataFrame) and not adjustments.empty:
+        pieces.append(f'<h3>{_esc(_t(lang, "ما عدّله البرنامج", "What the program adjusted"))}</h3>'
+                      + _table(adjustments, lang=lang, max_rows=60))
+    pieces.append(f'<h3>{_esc(_t(lang, "كل الفحوص", "Every check"))}</h3>'
+                  + _table(table, lang=lang, max_rows=200))
+    return _section("8", _t(lang, "الجودة المستهدفة", "Quality targets"),
+                    "".join(pieces), "CB-SEM and PLS-SEM quality checks")
+
+
 def _syntax_section(bundle: ReportBundle, lang: str) -> str:
     try:
         from semsim.io.exporters import lavaan_syntax
@@ -894,8 +981,10 @@ def render_html(bundle: ReportBundle, *, lang: str = "ar",
         _power_section(bundle, lang),
         _targeting_section(bundle, lang),
         _validation_section(bundle, lang),
-        _syntax_section(bundle, lang),
+        _pls_section(bundle, lang),
+        _quality_section(bundle, lang),
         _demographics_section(bundle, lang),
+        _syntax_section(bundle, lang),
     ]
     meta = (f'<span>{_esc(_t(lang, "التاريخ", "Date"))}: '
             f'<span dir="ltr">{_esc(bundle.timestamp())}</span></span>'
@@ -965,7 +1054,43 @@ def render_markdown(bundle: ReportBundle, *, lang: str = "ar") -> str:
                          f"{factor.cronbach_alpha:.3f} | "
                          f"{factor.composite_reliability:.3f} | "
                          f"{factor.ave:.3f} |")
+    pls_report = bundle.pls
+    if pls_report is not None:
+        try:
+            tables = pls_report.tables()
+        except Exception:
+            tables = {}
+        for key, ar, en in (("pls.reliability", "PLS-SEM: الثبات والصدق",
+                             "PLS-SEM reliability and validity"),
+                            ("pls.paths", "PLS-SEM: المسارات", "PLS-SEM paths"),
+                            ("pls.r2", "PLS-SEM: R² و Q²", "PLS-SEM R² and Q²"),
+                            ("pls.fit", "PLS-SEM: المطابقة", "PLS-SEM fit")):
+            lines += _markdown_table(tables.get(key), _t(lang, ar, en))
+    quality = bundle.quality
+    if quality is not None:
+        try:
+            lines += _markdown_table(quality.summary(),
+                                     _t(lang, "الجودة المستهدفة", "Quality targets"))
+        except Exception:
+            pass
     return "\n".join(lines) + "\n"
+
+
+def _markdown_table(frame: Any, title: str) -> List[str]:
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        return []
+
+    def cell(value: Any) -> str:
+        if isinstance(value, (float, np.floating)):
+            return "" if not np.isfinite(value) else f"{value:.3f}"
+        return str(value).replace("|", "/")
+
+    columns = [str(c) for c in frame.columns]
+    out = ["", f"## {title}", "", "| " + " | ".join(columns) + " |",
+           "| " + " | ".join("---" for _ in columns) + " |"]
+    for _i, row in frame.iterrows():
+        out.append("| " + " | ".join(cell(v) for v in row.tolist()) + " |")
+    return out
 
 
 __all__ = ["ReportBundle", "render_html", "write_html", "render_markdown"]

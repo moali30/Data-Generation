@@ -27,12 +27,14 @@ semsim/generation/fleishman.py     Fleishman (1978) polynomial coefficients
 
 semsim/targeting/cudeck_browne.py  inject model error for a target RMSEA
            targeting/significance.py   coefficient/N policy for target p-values
+           targeting/quality.py        CB-SEM and PLS-SEM quality targets
            targeting/calibration.py    closed loop: generate -> fit -> adjust
 
 semsim/analysis/estimator.py     ML / ULS / DWLS SEM estimation
           analysis/fit_indices.py  chi2, RMSEA, CFI, TLI, SRMR, GFI, AIC/BIC...
           analysis/reliability.py  alpha, omega, CR, AVE, Fornell-Larcker, HTMT
           analysis/polychoric.py   polychoric / polyserial correlations
+          analysis/pls.py          PLS-SEM (SmartPLS indicators, bootstrap, PLSpredict)
           analysis/descriptives.py means, SD, skew, kurtosis, normality tests
 
 semsim/power/analysis.py   MacCallum close-fit power, Satorra-Saris, heuristics
@@ -585,6 +587,33 @@ def analyse(data: pd.DataFrame, spec: ModelSpec,
 `AVE = mean(lambda^2)`. Prefer estimated loadings when `estimation` is given,
 otherwise fall back on a per-factor principal-axis solution.
 
+## `semsim/analysis/pls.py`
+
+PLS-SEM as SmartPLS 4 runs it: Lohmöller's algorithm, Mode A, path
+weighting, on the item correlation matrix of the recoded data (reverse-worded
+items recoded, missing values mean-replaced). Higher-order constructs and
+interactions use the two-stage embedded approach; the bootstrap warm-starts
+each resample from the point estimate.
+
+```python
+def point_estimate(spec, frame) -> PlsPoint      # one fit, no inference
+def path_pvalues(point) -> pd.DataFrame          # regression-SE p-values per path
+def recode_reversed(spec, frame) -> pd.DataFrame
+def prepare_frame(spec, frame) -> pd.DataFrame   # recoded and mean-replaced
+def analyse(spec, frame, *, bootstrap=1000, seed=0, predict_repetitions=10,
+            blindfolding_distance=7, fit_bootstrap=None, htmt_threshold=.85,
+            alpha=.05, progress=None) -> PlsReport
+```
+
+`PlsReport.tables()` maps `pls.outer`, `pls.reliability`, `pls.fornell`,
+`pls.htmt`, `pls.htmt_ci`, `pls.htmt2`, `pls.cross`, `pls.inner_vif`,
+`pls.paths`, `pls.r2`, `pls.indirect`, `pls.total`, `pls.fit`,
+`pls.predict`, `pls.predict_lv` and `pls.collinearity` to frames. Single-item
+blocks report no t, p or interval (their loading is 1 by definition).
+`rho_C = (sum l)^2/((sum l)^2 + sum(1-l^2))`, `AVE = mean(l^2)`, alpha on
+standardised items, HTMT after Henseler et al. (2015), Q² by blindfolding
+with omission distance 7, GoF `sqrt(mean AVE * mean R²)`.
+
 ## `semsim/analysis/polychoric.py`
 
 ```python
@@ -732,6 +761,9 @@ class CalibrationResult:
     significance_table: pd.DataFrame
     converged: bool
     warnings: list[str]
+    quality: QualityReport | None        # when spec.quality_target.enabled
+    quality_adjustments: pd.DataFrame    # every loading the loop moved, and why
+    pls_significance_table: pd.DataFrame
 
 def calibrate(spec: ModelSpec, *, n=None, seed=None, progress=None) -> CalibrationResult
     # Closed loop: generate -> estimate -> compare realised RMSEA and path
@@ -746,6 +778,37 @@ def calibrate(spec: ModelSpec, *, n=None, seed=None, progress=None) -> Calibrati
     # miss_distance(): missed paths, then log10 distance of p from alpha;
     # the closest draw is kept when none matches.
 ```
+
+---
+
+## `semsim/targeting/quality.py`
+
+```python
+class QualityLevel(str, Enum): OFF, ACCEPTABLE, GOOD, EXCELLENT   # core/spec.py
+@dataclass
+class QualityTargetSpec: cb, pls, max_rounds=8, pls_significance=True  # core/spec.py
+
+def criteria(approach: "cb" | "pls", level) -> dict[str, float]
+def assess_draw(spec, target, frame, estimation, fit, *, alpha,
+                htmt_threshold, unreachable) -> (QualityReport, PlsPoint | None)
+def final_report(spec, estimation, fit, validity, pls_report) -> QualityReport
+def plan_adjustments(report, state, block_sizes, current) -> moves
+def apply_scales(spec, state) -> ModelSpec        # population loadings only
+def rmsea_ceiling(level, fit) -> (float, set[str])
+def cb_validity(spec, frame, estimation, htmt_threshold) -> ValidityReport
+```
+
+Inside the calibration loop, each accepted draw is checked against the
+chosen levels. Failing indicator, reliability and discriminant checks move
+the failing blocks' population loadings by the ratio needed plus a per-item
+margin, unevenly (weak items rise most), halving the step when a loading
+reverses, capped at .92 per item and .88 per second-order loading with a
+per-id jitter, and never pushing reliability above .95. Fit criteria lower
+the RMSEA aimed for: the analytic ceiling each CB index implies
+(`chi2 = df(1 + (n-1) RMSEA^2)`, `GFI ~ p/(p + 2 df (eps^2 + 1/(n-1)))`),
+and a learnt misfit cap for SRMR, rms_theta and PLS NFI. Criteria no misfit
+can satisfy at this n are marked unreachable. HTMT, inner VIF, Q² and PLS
+significance are structural: reported with what would fix them, never forced.
 
 ---
 

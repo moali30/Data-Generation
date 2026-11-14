@@ -34,7 +34,8 @@ from semsim.core.spec import (
     EffectSize, FitLevel, GROUP_D_MAX, GROUP_ETA_MAX, GroupDifference,
     GroupDirection, GroupEffect, HETEROGENEITY_PRESETS, IndirectEffect, Item,
     LatentCovariance,
-    MissingMechanism, ModelSpec, ResponseStyle, ScaleKind, ScaleSpec,
+    MissingMechanism, ModelSpec, QualityLevel, ResponseStyle, ScaleKind,
+    ScaleSpec,
 )
 from semsim.core.validation import validate
 
@@ -50,7 +51,7 @@ _GUIDANCE_KEYS = ("how_to_use_ar", "ai_instructions", "allowed_values")
 _TOP_KEYS = (
     "format", "template_version", "filled", *_GUIDANCE_KEYS, "project",
     "constructs", "paths", "correlations", "interactions", "indirect_effects",
-    "demographics", "fit_target", "significance", "realism",
+    "demographics", "fit_target", "quality_target", "significance", "realism",
 )
 _EFFECTS = tuple(e.value for e in EffectSize if e is not EffectSize.CUSTOM)
 _STYLES = tuple(s.value for s in ResponseStyle if s is not ResponseStyle.CUSTOM)
@@ -59,6 +60,9 @@ _ROLES = (ConstructRole.INDEPENDENT.value, ConstructRole.MEDIATOR.value,
 _FIT_LEVELS = tuple(f.value for f in FitLevel if f is not FitLevel.CUSTOM)
 _VARIATIONS = ("none", *HETEROGENEITY_PRESETS)
 _STYLE_LEVELS = ("none", *RESPONDENT_STYLE_PRESETS)
+_QUALITY_LEVELS = tuple(q.value for q in QualityLevel)
+#: The example seed; any whole number works.
+_EXAMPLE_SEED = 20240101
 
 
 @dataclass(frozen=True)
@@ -292,6 +296,33 @@ _INSTRUCTIONS: Dict[str, Any] = {
         "medium effects and 500 or more when weak effects must be significant.",
         "fit_target.level good targets RMSEA of about 0.045. Add 'rmsea', 'cfi' "
         "or 'srmr' only if the user names a value.",
+        "'project.seed' is a whole number from 0 to 2147483647 that makes the "
+        "data reproducible: the same file with the same seed always gives the "
+        "same dataset, and another seed gives another sample of the same "
+        "model. Use the number the user gives; otherwise keep the example "
+        "value. When the user asks for a new or different sample, change it.",
+        "'quality_target' sets the measurement and model quality the data must "
+        "show when analysed. 'cb' is for CB-SEM (AMOS, lavaan, Mplus): "
+        "standardised loadings, Cronbach's alpha, composite reliability, AVE, "
+        "Fornell-Larcker, HTMT and the fit indices CMIN/DF, CFI, TLI, IFI, NFI, "
+        "GFI, AGFI, RMSEA and SRMR. 'pls' is for PLS-SEM (SmartPLS): outer "
+        "loadings, alpha, rho_A, rho_C, AVE, Fornell-Larcker, HTMT, outer and "
+        "inner VIF, SRMR, NFI, rms_theta and Q2. Each is off, acceptable, "
+        "good or excellent. good is what reviewers expect (CB: loadings 0.60+, "
+        "CR 0.70+, AVE 0.50+, CFI and TLI 0.95+, RMSEA 0.06 or less; PLS: "
+        "loadings 0.708+, alpha and rho 0.70 to 0.95, AVE 0.50+, HTMT under "
+        "0.85, SRMR under 0.08). excellent is stricter, acceptable more "
+        "lenient.",
+        "Set 'quality_target' from the analysis the user will run: AMOS, "
+        "lavaan or CB-SEM sets 'cb'; SmartPLS or PLS-SEM sets 'pls'. Use the "
+        "level the user asks for, good if they name none, and off for the "
+        "other method. If the user does not say which method, set both to "
+        "good. 'pls_significance' true (the default) makes the PLS paths "
+        "follow the same significant and non-significant pattern as 'paths'.",
+        "HTMT and inner VIF follow from the planned paths and correlations: "
+        "two constructs linked by a coefficient above about 0.80, or "
+        "predictors of one construct correlated above about 0.80, cannot pass "
+        "them. Keep such values lower when a quality target is set.",
         "The 'realism' percentages are 0 unless the user asks for "
         "imperfections, except 'careless_percent': keep it at 5 unless the "
         "user says how many careless respondents to expect (0 for none).",
@@ -331,6 +362,9 @@ _ALLOWED_VALUES: Dict[str, Any] = {
     "demographics.associations.direction": [d.value for d in AssociationDirection],
     "demographics.rules.kind": [k.value for k in RuleKind],
     "fit_target.level": list(_FIT_LEVELS),
+    "quality_target.cb": list(_QUALITY_LEVELS),
+    "quality_target.pls": list(_QUALITY_LEVELS),
+    "project.seed": "a whole number from 0 to 2147483647",
     "realism.missing_mechanism": [MissingMechanism.MCAR.value,
                                   MissingMechanism.MAR.value],
     "realism.variation": list(_VARIATIONS),
@@ -369,6 +403,7 @@ def build_template() -> Dict[str, Any]:
             "title_en": "Example: service quality, satisfaction, loyalty",
             "description": "Replace this example with the user's study.",
             "sample_size": 400,
+            "seed": _EXAMPLE_SEED,
         },
         "constructs": [
             {
@@ -472,6 +507,8 @@ def build_template() -> Dict[str, Any]:
                        "kind": "rare"}],
         },
         "fit_target": {"level": "good"},
+        "quality_target": {"cb": "good", "pls": "good",
+                           "pls_significance": True},
         "significance": {"alpha": 0.05},
         "realism": {
             "missing_percent": 0, "missing_mechanism": "mcar",
@@ -1169,6 +1206,15 @@ def _read_settings(reader: _Reader, spec: ModelSpec, payload: Dict[str, Any]) ->
         spec.fit_target.rmsea = rmsea
     spec.fit_target.cfi = reader.number(fit, "cfi", "fit_target", 0.0, 1.0)
     spec.fit_target.srmr = reader.number(fit, "srmr", "fit_target", 0.0, 0.3)
+
+    quality = reader.section(payload, "quality_target")
+    reader.keys(quality, ("cb", "pls", "pls_significance"), "quality_target")
+    spec.quality_target.cb = QualityLevel(reader.choice(
+        quality, "cb", "quality_target", _QUALITY_LEVELS, QualityLevel.OFF.value))
+    spec.quality_target.pls = QualityLevel(reader.choice(
+        quality, "pls", "quality_target", _QUALITY_LEVELS, QualityLevel.OFF.value))
+    spec.quality_target.pls_significance = reader.flag(
+        quality, "pls_significance", "quality_target", True)
 
     significance = reader.section(payload, "significance")
     reader.keys(significance, ("alpha",), "significance")

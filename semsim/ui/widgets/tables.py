@@ -46,6 +46,10 @@ PRECISION_HINTS: Dict[str, int] = {
     "skew": 3, "kurt": 3, "r2": 3, "r_squared": 3, "correlation": 3,
     "injected_rmsea": 4, "realised_rmsea": 4, "target_rmsea": 4,
     "deviation": 4, "specified": 3, "estimate": 3,
+    "weight": 3, "vif": 3, "f2": 3, "q2": 3, "rho": 3, "rmse": 3, "mae": 3,
+    "beta": 3, "saturated": 4, "estimated": 4, "hi95": 4, "hi99": 4,
+    "vaf": 3, "before": 3, "after": 3, "t": 3, "ci_lo": 3, "ci_hi": 3,
+    "indicator_reliability": 3, "total": 3, "direct": 3, "indirect": 3,
 }
 DEFAULT_PRECISION = 3
 
@@ -87,12 +91,35 @@ DEFAULT_HEADER_KEYS: Dict[str, str] = {
     "invariant": "dem.h.invariant", "group": "dem.h.group",
     "variable_a": "dem.h.variable_a", "variable_b": "dem.h.variable_b",
     "cramers_v": "dem.h.cramers_v",
+    "indicator": "h.indicator", "weight": "h.weight", "weight_p": "h.weight_p",
+    "indicator_reliability": "h.indicator_reliability", "vif": "h.vif",
+    "ci_lo": "h.ci_lo", "ci_hi": "h.ci_hi", "t": "h.t", "rho_a": "h.rho_a",
+    "rho_c": "h.rho_c", "sqrt_ave": "r.sqrt_ave", "level": "h.level",
+    "beta": "h.beta", "f2": "h.f2", "f2_size": "h.f2_size", "r2": "h.r2",
+    "r2_adj": "h.r2_adj", "r2_p": "h.r2_p", "r2_level": "h.r2_level",
+    "q2": "h.q2", "q2_size": "h.q2_size", "q2_predict": "h.q2_predict",
+    "construct_a": "h.construct_a", "construct_b": "h.construct_b",
+    "htmt2": "h.htmt2", "saturated": "h.saturated", "estimated": "h.estimated",
+    "hi95": "h.hi95", "hi99": "h.hi99", "direct": "h.direct",
+    "direct_p": "h.direct_p", "total_indirect": "h.total_indirect",
+    "total_indirect_p": "h.total_indirect_p", "total": "h.total",
+    "vaf": "h.vaf", "mediation": "h.mediation", "chain": "h.chain",
+    "indirect": "h.indirect", "pls_rmse": "h.pls_rmse", "lm_rmse": "h.lm_rmse",
+    "pls_mae": "h.pls_mae", "lm_mae": "h.lm_mae", "rmse": "h.rmse",
+    "mae": "h.mae", "approach": "h.approach", "family": "h.family",
+    "criterion": "q.h.criterion", "subject": "h.subject", "owner": "h.owner",
+    "rule": "h.rule", "adjusted": "h.adjusted", "checks": "h.checks",
+    "failed": "h.failed", "before": "h.before", "after": "h.after",
+    "reason": "h.reason", "change": "h.change", "cb": "q.h.cb",
+    "pls": "q.h.pls", "quality_failures": "h.quality_failures",
+    "loadings_moved": "h.loadings_moved",
 }
 #: Columns holding counts render without decimals.
 INTEGER_COLUMNS = {"n", "df", "n_items", "n_free", "count", "n_missing",
                    "iterations", "round", "replications", "baseline_df",
                    "draws", "rounds", "n_required", "n_recommended",
-                   "n_categories", "n_cases"}
+                   "n_categories", "n_cases", "checks", "failed",
+                   "quality_failures", "loadings_moved", "population"}
 
 
 #: Fragment matching is only safe for fragments long enough to be distinctive.

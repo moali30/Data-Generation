@@ -654,6 +654,9 @@ def test_full_run_fills_the_results_tab(window):
                              demographics=out["demographics"])
     settle()
     results = next(p for p in window._pages if hasattr(p, "_fill_demographics"))
-    assert results._panels["dem.frequencies"].isVisibleTo(results._tabs.widget(7))
-    assert not results._demographics_empty.isVisibleTo(results._tabs.widget(7))
+    frequencies = results._panels["dem.frequencies"]
+    tab = next(results._tabs.widget(i) for i in range(results._tabs.count())
+               if results._tabs.widget(i).isAncestorOf(frequencies))
+    assert frequencies.isVisibleTo(tab)
+    assert not results._demographics_empty.isVisibleTo(tab)
     assert not out["validity"] is None

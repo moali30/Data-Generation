@@ -92,6 +92,18 @@ anything.
   الاستبيان، أو إجابات عشوائية (Meade & Craig, 2012; Curran, 2016).
   تُضاف فوق حجم العينة في صفوف متفرقة، وتتحقق كل النتائج المخططة على
   العينة بعد حذفها، ويذكر البرنامج أرقام صفوفها.
+- **جودة مستهدفة لـ AMOS ولـ SmartPLS.** تختار مستوى «مقبول» أو «جيد» أو
+  «ممتاز» لـ CB-SEM ولـ PLS-SEM، فيعدّل البرنامج تشبعات الأسئلة في المجتمع
+  ومقدار سوء المطابقة حتى تعدّي البيانات معايير المستوى (التشبعات، ألفا، CR
+  وrho_A وrho_C، AVE، فورنيل-لاركر، HTMT، VIF، ومؤشرات المطابقة)
+  (Hair et al., 2019; Henseler et al., 2015)، دون أن يمس المسارات المخططة.
+  التشبعات تبقى متفاوتة وتحت سقف واقعي، وما تقرره خطة النموذج نفسها يُعرض
+  بسببه وطريقة إصلاحه بدل أن يُفرض.
+- **تحليل PLS-SEM كامل.** بعد كل تشغيل: التشبعات والأوزان ودلالتها
+  بالبوتستراب، ألفا وrho_A وrho_C وAVE، فورنيل-لاركر وHTMT وحده العلوي
+  وHTMT2، التشبعات المتقاطعة، VIF الخارجي والداخلي، المسارات وf²، R² وQ²،
+  PLSpredict، الآثار غير المباشرة والكلية، SRMR وd_ULS وd_G وNFI وrms_theta،
+  VIF التداخل الكامل وGoF، مع متغيرات الدرجة الثانية والتفاعل.
 
 ### التشغيل
 
@@ -214,6 +226,21 @@ a Monte Carlo study.
   2012; Curran, 2016). They come on top of the sample at scattered rows,
   every planned result holds once they are removed, and the program
   says which rows they are.
+- **Quality targets for AMOS and SmartPLS.** Choose Acceptable, Good or
+  Excellent for CB-SEM and for PLS-SEM, and the program moves each item's
+  population loading and the injected misfit until the data pass that
+  level (loadings, alpha, CR, rho_A, rho_C, AVE, Fornell-Larcker, HTMT,
+  VIF and the fit indices) (Hair et al., 2019; Henseler et al., 2015),
+  without touching the planned paths. Loadings stay uneven and below a
+  realistic ceiling, and what the planned model itself decides is reported
+  with its reason and fix instead of being forced.
+- **A full PLS-SEM assessment.** After every run: outer loadings and
+  weights with bootstrap significance, alpha, rho_A, rho_C, AVE,
+  Fornell-Larcker, HTMT with its bootstrap upper bound and HTMT2,
+  cross-loadings, outer and inner VIF, paths and f², R² and Q², PLSpredict,
+  indirect and total effects, SRMR, d_ULS, d_G, NFI, rms_theta,
+  full-collinearity VIF and GoF, with second-order constructs and
+  interactions.
 
 ### Running it
 
@@ -241,9 +268,9 @@ test suite before building, and smoke-tests the result afterwards.
 ```
 semsim/core/        model specification, compilation to LISREL matrices, validation
 semsim/generation/  Fleishman, Vale-Maurelli, threshold models, noise, the engine
-semsim/analysis/    ML/ULS/DWLS estimation, fit indices, reliability, polychoric
+semsim/analysis/    ML/ULS/DWLS estimation, fit indices, reliability, polychoric, PLS-SEM
 semsim/power/       MacCallum close-fit power, Satorra-Saris, Monte Carlo
-semsim/targeting/   Cudeck-Browne model error, significance plans, calibration
+semsim/targeting/   Cudeck-Browne model error, significance plans, quality targets, calibration
 semsim/io/          project files, CSV/XLSX/SPSS export, lavaan and Mplus syntax, HTML report
 semsim/ui/          PySide6 interface: six stage pages, path diagram, bilingual
 ```
@@ -291,6 +318,9 @@ simulated is the model you re-estimate.
 - Cudeck, R., & Browne, M. W. (1992). Constructing a covariance matrix that
   yields a specified minimizer and a specified minimum discrepancy function
   value. *Psychometrika, 57*, 357–369.
+- Fornell, C., & Larcker, D. F. (1981). Evaluating structural equation
+  models with unobservable variables and measurement error. *Journal of
+  Marketing Research, 18*, 39–50.
 - Fleishman, A. I. (1978). A method for simulating non-normal distributions.
   *Psychometrika, 43*, 521–532.
 - Deming, W. E., & Stephan, F. F. (1940). On a least squares adjustment
@@ -298,8 +328,16 @@ simulated is the model you re-estimate.
   known. *Annals of Mathematical Statistics, 11*, 427–444.
 - Embretson, S. E., & Reise, S. P. (2000). *Item Response Theory for
   Psychologists*. Erlbaum.
+- Hair, J. F., Risher, J. J., Sarstedt, M., & Ringle, C. M. (2019). When
+  to use and how to report the results of PLS-SEM. *European Business
+  Review, 31*, 2–24.
+- Henseler, J., Ringle, C. M., & Sarstedt, M. (2015). A new criterion for
+  assessing discriminant validity in variance-based structural equation
+  modeling. *Journal of the Academy of Marketing Science, 43*, 115–135.
 - Hu, L., & Bentler, P. M. (1999). Cutoff criteria for fit indexes in
   covariance structure analysis. *Structural Equation Modeling, 6*, 1–55.
+- Lohmöller, J.-B. (1989). *Latent Variable Path Modeling with Partial
+  Least Squares*. Physica.
 - MacCallum, R. C., & Tucker, L. R. (1991). Representing sources of error in
   the common-factor model. *Psychological Bulletin, 109*, 502–511.
 - MacCallum, R. C., Browne, M. W., & Sugawara, H. M. (1996). Power analysis and
@@ -314,6 +352,10 @@ simulated is the model you re-estimate.
   of graded scores. *Psychometrika Monograph Supplement, 34*(4, Pt. 2).
 - Satorra, A., & Saris, W. E. (1985). Power of the likelihood ratio test in
   covariance structure analysis. *Psychometrika, 50*, 83–90.
+- Shmueli, G., Sarstedt, M., Hair, J. F., Cheah, J.-H., Ting, H.,
+  Vaithilingam, S., & Ringle, C. M. (2019). Predictive model assessment in
+  PLS-SEM: Guidelines for using PLSpredict. *European Journal of
+  Marketing, 53*, 2322–2347.
 - Vale, C. D., & Maurelli, V. A. (1983). Simulating multivariate nonnormal
   distributions. *Psychometrika, 48*, 465–471.
 

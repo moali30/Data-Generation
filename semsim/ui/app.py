@@ -170,7 +170,9 @@ class SimulationWorker(QObject):
         else:
             step("status.generating", 0.20)
 
-        if self._mode == "full" and getattr(self._spec.fit_target, "enabled", False):
+        targeting = (getattr(self._spec.fit_target, "enabled", False)
+                     or self._spec.quality_target.enabled)
+        if self._mode == "full" and targeting:
             try:
                 from semsim.targeting.calibration import calibrate
                 calib = calibrate(self._spec, progress=self._sub(0.20, 0.85))
@@ -202,14 +204,45 @@ class SimulationWorker(QObject):
             except Exception as exc:
                 out["estimation_error"] = str(exc)
 
-        step("status.reporting", 0.92)
+        step("status.reporting", 0.86)
         try:
-            from semsim.analysis.reliability import analyse as analyse_validity
-            out["validity"] = analyse_validity(
-                dataset.data, self._spec, out.get("estimation"),
+            # Reverse-worded items are recoded first, as a researcher does
+            # before computing alpha, and the loadings enter unsigned.
+            from semsim.targeting.quality import cb_validity
+            out["validity"] = cb_validity(
+                self._spec, dataset.model_frame, out.get("estimation"),
                 htmt_threshold=self._spec.analysis.htmt_threshold)
         except Exception:
             out["validity"] = None
+        out["pls"] = None
+        if self._spec.analysis.report_pls or self._spec.quality_target.pls.value != "off":
+            step("status.pls", 0.87)
+            try:
+                from semsim.analysis import pls as pls_analysis
+                analysis = self._spec.analysis
+                out["pls"] = pls_analysis.analyse(
+                    self._spec, dataset.model_frame,
+                    bootstrap=max(int(analysis.pls_bootstrap), 0),
+                    seed=int(self._spec.seed or 0),
+                    predict_repetitions=max(int(analysis.pls_predict_repetitions), 0),
+                    blindfolding_distance=max(int(analysis.pls_blindfolding_distance), 0),
+                    htmt_threshold=analysis.htmt_threshold,
+                    alpha=self._spec.significance_target.alpha,
+                    progress=lambda f: self._emit("status.pls", 0.87 + 0.10 * f))
+            except run_cancel.Cancelled:
+                raise
+            except Exception as exc:
+                out["pls_error"] = f"PLS-SEM: {exc}"
+        out["quality"] = None
+        if self._spec.quality_target.enabled:
+            try:
+                from semsim.targeting import quality as quality_module
+                out["quality"] = quality_module.final_report(
+                    self._spec, out.get("estimation"), out.get("fit"),
+                    out.get("validity"), out.get("pls"))
+            except Exception:
+                out["quality"] = None
+        step("status.reporting", 0.97)
         try:
             from semsim.analysis.descriptives import describe
             out["descriptives"] = describe(dataset.data, self._spec)
@@ -962,6 +995,8 @@ class MainWindow(QMainWindow):
             power=result.get("power"),
             calibration=result.get("calibration"),
             demographics=result.get("demographics"),
+            pls=result.get("pls"),
+            quality=result.get("quality"),
         )
         self.status_label.setText(translator.t(
             "status.estimated" if self._run_mode == "estimate" else "status.done"))

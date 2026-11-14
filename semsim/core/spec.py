@@ -774,6 +774,47 @@ class SignificanceTargetSpec:
     enforce_null_paths: bool = True
 
 
+class QualityLevel(str, Enum):
+    """How demanding the measurement and model quality targets are.
+
+    Each level is a set of the cut-offs reviewers apply; the tables live in
+    :mod:`semsim.targeting.quality`.
+    """
+
+    OFF = "off"
+    ACCEPTABLE = "acceptable"
+    GOOD = "good"
+    EXCELLENT = "excellent"
+
+
+@dataclass
+class QualityTargetSpec:
+    """The quality the data should show when analysed with CB-SEM or PLS-SEM.
+
+    CB-SEM (AMOS, lavaan): standardised loadings, Cronbach's alpha, composite
+    reliability, AVE, Fornell-Larcker, HTMT and the fit indices (CMIN/DF,
+    CFI, TLI, IFI, NFI, GFI, AGFI, RMSEA, SRMR).  PLS-SEM (SmartPLS): outer
+    loadings, alpha, rho_A, rho_C, AVE, Fornell-Larcker, HTMT, outer and
+    inner VIF, SRMR, NFI, rms_theta and Q2.  The calibration loop moves the
+    population loadings and the injected misfit until the sample meets the
+    level; what only the planned paths decide (HTMT, inner VIF) is checked
+    and reported, never forced.
+    """
+
+    cb: QualityLevel = QualityLevel.OFF
+    pls: QualityLevel = QualityLevel.OFF
+    #: Calibration rounds available to the quality loop.
+    max_rounds: int = 8
+    #: With PLS targeted, the PLS p-values must follow the requested pattern
+    #: of significant and non-significant paths too.
+    pls_significance: bool = True
+
+    @property
+    def enabled(self) -> bool:
+        return (self.cb is not QualityLevel.OFF
+                or self.pls is not QualityLevel.OFF)
+
+
 @dataclass
 class PowerSpec:
     """Sample-size determination."""
@@ -817,6 +858,14 @@ class AnalysisSpec:
     #: Bootstrap resamples for indirect-effect confidence intervals (0 = skip).
     bootstrap_samples: int = 0
     htmt_threshold: float = 0.85
+    #: Analyse the data with PLS-SEM too, as SmartPLS would.
+    report_pls: bool = True
+    #: PLS bootstrap resamples (t, p and confidence intervals).
+    pls_bootstrap: int = 1000
+    #: PLSpredict repetitions of the 10-fold cross-validation (0 = skip).
+    pls_predict_repetitions: int = 10
+    #: Omission distance of the blindfolding procedure for Q2.
+    pls_blindfolding_distance: int = 7
 
 
 @dataclass
@@ -1079,6 +1128,7 @@ class ModelSpec:
     fit_target: FitTargetSpec = field(default_factory=FitTargetSpec)
     significance_target: SignificanceTargetSpec = field(
         default_factory=SignificanceTargetSpec)
+    quality_target: QualityTargetSpec = field(default_factory=QualityTargetSpec)
 
     # -- output ------------------------------------------------------------ #
     analysis: AnalysisSpec = field(default_factory=AnalysisSpec)
@@ -1828,6 +1878,7 @@ __all__ = [
     "NoiseSpec", "HeterogeneitySpec", "HETEROGENEITY_PRESETS",
     "DistributionSpec",
     "FitTargetSpec", "SignificanceTargetSpec", "PowerSpec",
+    "QualityLevel", "QualityTargetSpec",
     "AnalysisSpec", "ExportSpec", "ModelSpec",
     "DemographicKind", "DemographicRole", "DemographicCategory",
     "GroupEffect", "GroupDirection", "GroupDifference", "GROUP_D_MAX",

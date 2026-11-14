@@ -30,6 +30,13 @@ that population helps.  So when a population misses a requested p-value, up
 to ``EXTRA_POPULATIONS`` other populations around the same plan are tried,
 each as plausible as the first.  When none reaches the pattern, the draw
 closest to it is kept: the fewest misses, then the p-values nearest alpha.
+
+Quality targets (:mod:`semsim.targeting.quality`) ride on the same rounds.
+After each accepted draw the data are checked the way a reviewer would check
+a CB-SEM or PLS-SEM analysis at the chosen level; failing loadings,
+reliabilities and AVEs move the population loadings by the ratio they missed
+by, and the fit cut-offs cap the RMSEA the loop aims for.  With PLS-SEM
+targeted, a draw also has to show the requested significance pattern in PLS.
 """
 
 from __future__ import annotations
@@ -46,8 +53,9 @@ from semsim.core import cancel as _cancel
 from semsim.core.compile import CompiledModel, compile_model
 from semsim.core.errors import SemSimError
 from semsim.core import implied as implied_module
-from semsim.core.spec import FitLevel, ModelSpec
+from semsim.core.spec import FitLevel, ModelSpec, QualityLevel
 from semsim.generation.engine import GeneratedDataset, generate_dataset
+from semsim.targeting import quality as quality_module
 from semsim.targeting import significance as significance_module
 
 ProgressFn = Optional[Callable[[str, float], None]]
@@ -85,6 +93,12 @@ class CalibrationResult:
     target_rmsea: float = 0.0
     realised_rmsea: float = float("nan")
     warnings: List[str] = field(default_factory=list)
+    #: Quality checks of the accepted draw, when quality targets are set.
+    quality: Optional[quality_module.QualityReport] = None
+    #: Every change the quality loop made to the population.
+    quality_adjustments: pd.DataFrame = field(default_factory=pd.DataFrame)
+    #: The PLS paths of the accepted draw against the requested pattern.
+    pls_significance_table: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     @property
     def within_tolerance(self) -> bool:
@@ -104,6 +118,8 @@ class CalibrationResult:
             "within_tolerance": self.within_tolerance,
             "significance_ok": self.significance_ok,
             "converged": self.converged,
+            "quality_ok": (self.quality.passed() if self.quality is not None
+                           else None),
         }
 
 
@@ -148,9 +164,15 @@ def calibrate(spec: ModelSpec, *, n: Optional[int] = None,
                                           compute_power=False)
     planned = significance_module.apply_plan(spec, plan)
 
-    target_rmsea = _target_rmsea(spec)
+    requested_rmsea = _target_rmsea(spec)
+    target_rmsea = requested_rmsea
     tolerance = float(spec.fit_target.tolerance)
     max_rounds = max(int(spec.fit_target.max_calibration_rounds), 1)
+    quality_target = spec.quality_target
+    quality_on = bool(quality_target.enabled)
+    qstate = quality_module.QualityState(seed=base_seed)
+    if quality_on:
+        max_rounds = max(max_rounds, int(quality_target.max_rounds))
     targeting_fit = bool(spec.fit_target.enabled
                          and spec.fit_target.method not in ("none", "")
                          and target_rmsea > 0.0 and df > 0)
@@ -161,6 +183,11 @@ def calibrate(spec: ModelSpec, *, n: Optional[int] = None,
 
     estimate = estimate_fn or _default_estimator()
     checking = bool(spec.significance_target.enabled)
+    alpha = float(spec.significance_target.alpha)
+    pls_check = None
+    if (checking and quality_on and quality_target.pls_significance
+            and quality_target.pls is not QualityLevel.OFF):
+        pls_check = _pls_significance_check(alpha)
     max_resamples = (max(int(spec.significance_target.max_resamples), 0)
                      if checking else 0)
     # Another population only differs from the first when the population
@@ -181,9 +208,11 @@ def calibrate(spec: ModelSpec, *, n: Optional[int] = None,
         last_population = population_index == populations - 1
         # Every round and every re-draw of one pass samples from the same
         # population, so rejection sampling selects among samples of it.
-        working = realise_population(
+        population = realise_population(
             planned, base_seed + POPULATION_SEED_STRIDE * population_index)
-        working.power.n = n_cases
+        population.power.n = n_cases
+        # What the quality loop learned on an earlier population carries over.
+        working = quality_module.apply_scales(population, qstate)
         compiled = compile_model(working)
         hopeless: Dict[str, int] = {}
         sample_seed = base_seed + SAMPLE_SEED_STRIDE * population_index
@@ -207,22 +236,62 @@ def calibrate(spec: ModelSpec, *, n: Optional[int] = None,
                 report("status.calibrating",
                        _fraction((_round - 1) + done / max(total, 1)))
 
+            injecting = targeting_fit and target_rmsea > quality_module.RMSEA_FLOOR
             attempt, draws_used = _draw_until_significant(
                 working, compiled, n_cases, sample_seed + 1000 * round_index,
-                injected if targeting_fit else 0.0, df, estimate,
+                injected if injecting else 0.0, df, estimate,
                 resamples, warnings, hopeless, on_draw=on_draw,
-                check=checking)
+                check=checking, extra_check=pls_check)
             draws += draws_used
             realised = attempt["rmsea"]
+            attempt["target_rmsea"] = target_rmsea
+
+            # -- quality ---------------------------------------------------- #
+            levers_left = False
+            moves: Dict[str, float] = {}
+            next_target = target_rmsea
+            report_q = None
+            if quality_on:
+                ceiling, analytic = quality_module.rmsea_ceiling(
+                    quality_target.cb, attempt["fit"])
+                blocked = set(qstate.unreachable) | analytic
+                report_q, _point = quality_module.assess_draw(
+                    working, quality_target, attempt["dataset"].model_frame,
+                    attempt["estimation"], attempt["fit"], alpha=alpha,
+                    htmt_threshold=spec.analysis.htmt_threshold,
+                    unreachable=blocked)
+                attempt["quality"] = report_q
+                attempt["unreachable"] = blocked
+                moves = quality_module.plan_adjustments(
+                    report_q, qstate, quality_module.block_sizes(working),
+                    quality_module.loadings_by_id(working))
+                cap_before = qstate.misfit_cap
+                quality_module.learn_misfit(report_q, realised, qstate)
+                next_target = min(requested_rmsea,
+                                  quality_module.RMSEA_SAFETY * ceiling,
+                                  qstate.misfit_cap)
+                if next_target < quality_module.RMSEA_FLOOR:
+                    next_target = 0.0
+                fit_failing = any(c.family == "fit" for c in
+                                  report_q.failures(adjustable_only=True))
+                levers_left = (bool(moves) or qstate.misfit_cap < cap_before
+                               or (fit_failing
+                                   and abs(next_target - target_rmsea) > 1e-4))
+            quality_failures = (report_q.hard_failures
+                                if report_q is not None else 0)
+            attempt["quality_failures"] = quality_failures
+
             history.append({
                 "round": len(history) + 1,
                 "population": population_index + 1,
-                "injected_rmsea": injected,
+                "injected_rmsea": injected if injecting else 0.0,
                 "realised_rmsea": realised,
                 "target_rmsea": target_rmsea,
                 "deviation": realised - target_rmsea,
                 "draws": draws_used,
                 "significance_ok": attempt["significance_ok"],
+                **({"quality_failures": quality_failures,
+                    "loadings_moved": len(moves)} if quality_on else {}),
             })
 
             score = _score(attempt, target_rmsea, targeting_fit)
@@ -233,13 +302,37 @@ def calibrate(spec: ModelSpec, *, n: Optional[int] = None,
             # of it, or when this population has shown it cannot meet it.
             settled = (attempt["significance_ok"] or max_resamples == 0
                        or any(c >= HOPELESS_AFTER for c in hopeless.values()))
-            if not targeting_fit:
+            quality_settled = quality_failures == 0 or not levers_left
+            # A quality cap below the requested RMSEA asks for "no worse
+            # than", not "exactly".
+            fit_ok = (abs(realised - target_rmsea) <= tolerance
+                      or (target_rmsea < requested_rmsea
+                          and realised <= target_rmsea + tolerance)
+                      or (quality_on and quality_failures == 0
+                          and abs(realised - requested_rmsea) <= tolerance))
+            if not targeting_fit and quality_settled:
                 converged = attempt["significance_ok"] or max_resamples == 0
                 break
-            if abs(realised - target_rmsea) <= tolerance and settled:
+            if targeting_fit and fit_ok and settled and quality_settled:
                 converged = attempt["significance_ok"] or max_resamples == 0
                 break
-            injected = _next_injection(injected, realised, target_rmsea, warnings)
+            if quality_on and moves:
+                quality_module.record_moves(working, moves, qstate,
+                                            quality_module.reasons_for(report_q))
+                working = quality_module.apply_scales(population, qstate)
+                compiled = compile_model(working)
+            if quality_on and abs(next_target - target_rmsea) > 1e-6:
+                qstate.history.append(quality_module.Adjustment(
+                    "rmsea", "target", target_rmsea, next_target,
+                    "fit cut-offs of the quality level"))
+                if target_rmsea > 0 and next_target > 0:
+                    injected = injected * next_target / target_rmsea
+                elif next_target > 0:
+                    injected = next_target
+                target_rmsea = next_target
+            if targeting_fit:
+                injected = _next_injection(injected, realised, target_rmsea,
+                                           warnings)
             if not attempt["significance_ok"] and not last_population:
                 # A fresh population is a better bet than more samples from
                 # one that keeps missing.
@@ -252,6 +345,27 @@ def calibrate(spec: ModelSpec, *, n: Optional[int] = None,
     attempt = best[1]
     significance_ok, table = significance_module.check_realised(
         attempt["estimation"], spec, spec.significance_target.alpha)
+
+    if quality_on and attempt.get("quality") is not None:
+        report_q = attempt["quality"]
+        notes = (quality_module.unreachable_notes(attempt.get("unreachable", ()))
+                 + quality_module.structural_notes(report_q) + qstate.notes)
+        for note in notes:
+            _warn_once(warnings, note)
+        remaining = report_q.failures(adjustable_only=True)
+        if remaining:
+            names = sorted({f"{'CB' if c.approach == 'cb' else 'PLS'} "
+                            f"{c.criterion} ({c.subject})" for c in remaining})
+            shown = ", ".join(names[:8]) + (" ..." if len(names) > 8 else "")
+            warnings.append(
+                f"QUALITY_NOT_REACHED: after {len(history)} round(s), "
+                f"{len(remaining)} quality check(s) still fail: {shown}. The "
+                "closest draw was kept. | لم تتحقق الجودة: بعد "
+                f"{len(history)} جولة ما زال {len(remaining)} من فحوص الجودة "
+                f"لا يجتاز الحد: {shown}. احتُفظ بأقرب سحب.")
+    pls_table = attempt.get("pls_table")
+    if pls_table is None:
+        pls_table = pd.DataFrame()
 
     if significance_ok:
         # A population that missed and was replaced leaves nothing to report.
@@ -278,12 +392,20 @@ def calibrate(spec: ModelSpec, *, n: Optional[int] = None,
         significance_table=table,
         plan=plan,
         converged=converged,
-        target_rmsea=target_rmsea,
+        target_rmsea=float(attempt.get("target_rmsea", target_rmsea)),
         realised_rmsea=attempt["rmsea"],
         warnings=warnings + list(attempt["dataset"].warnings),
+        quality=attempt.get("quality"),
+        quality_adjustments=(pd.DataFrame([vars(a) for a in qstate.history])
+                             if qstate.history else pd.DataFrame()),
+        pls_significance_table=pls_table,
     )
     result._tolerance = tolerance
-    if targeting_fit and not result.within_tolerance:
+    capped = ((result.target_rmsea < requested_rmsea
+               and attempt["rmsea"] <= result.target_rmsea + tolerance)
+              or (quality_on and attempt.get("quality_failures", 1) == 0
+                  and abs(attempt["rmsea"] - requested_rmsea) <= tolerance))
+    if targeting_fit and not result.within_tolerance and not capped:
         warnings.append(
             f"FIT_TARGET_MISSED: after {len(history)} round(s) the realised "
             f"RMSEA was {attempt['rmsea']:.4f} against a target of "
@@ -315,7 +437,8 @@ def _draw_until_significant(working: ModelSpec, compiled: CompiledModel,
                             warnings: List[str],
                             hopeless: Optional[Dict[str, int]] = None,
                             on_draw: Optional[Callable[[int, int], None]] = None,
-                            check: Optional[bool] = None
+                            check: Optional[bool] = None,
+                            extra_check: Optional[Callable[..., Tuple[bool, pd.DataFrame]]] = None
                             ) -> Tuple[Dict[str, Any], int]:
     """Draw, fit, and re-draw while the p-value pattern is wrong.
 
@@ -329,6 +452,10 @@ def _draw_until_significant(working: ModelSpec, compiled: CompiledModel,
     ``check`` says whether to test the p-values at all (by default, whenever
     re-drawing is allowed); a draw is then scored by how far it is from the
     requested pattern, and when none matches, the closest one is returned.
+
+    ``extra_check(dataset, spec)`` adds a second analysis that must show the
+    same pattern -- PLS-SEM, when its quality is targeted; its rows join the
+    table that decides the miss distance.
     """
     sigma = _generating_matrix(compiled, injected_rmsea, df, seed, warnings)
     if check is None:
@@ -356,10 +483,20 @@ def _draw_until_significant(working: ModelSpec, compiled: CompiledModel,
         if estimation is not None and check:
             ok, table = significance_module.check_realised(
                 estimation, working, alpha)
+        extra_table = None
+        if check and extra_check is not None:
+            extra_ok, extra_table = extra_check(dataset, working)
+            if extra_table is not None and not extra_table.empty:
+                shown = extra_table.copy()
+                shown["source"] = "PLS: " + shown["source"].astype(str)
+                table = (pd.concat([table, shown], ignore_index=True)
+                         if not table.empty else shown)
+            ok = ok and extra_ok
         record = {
             "dataset": dataset,
             "estimation": estimation,
             "fit": fit,
+            "pls_table": extra_table,
             "rmsea": float(getattr(fit, "rmsea", float("nan"))
                            if fit is not None else float("nan")),
             "significance_ok": ok,
@@ -519,11 +656,15 @@ def _score(attempt: Dict[str, Any], target: float, targeting_fit: bool) -> float
     """Lower is better; used to keep the best round when none converges.
 
     Significance comes first -- fewer missed paths, then p-values nearer
-    alpha -- and the RMSEA only decides between draws that miss alike.
+    alpha -- then the number of quality checks still failing, and the RMSEA
+    only decides between draws that are otherwise alike.
     """
     misses, distance = attempt.get("miss", (0, 0.0))
     penalty = 0.0 if attempt["significance_ok"] else (
         10.0 * max(misses, 1) + min(distance, 9.0))
+    # Quality checks come next: each one still failing outweighs any RMSEA
+    # deviation, and all of them together never outweigh a missed path.
+    penalty += 0.5 * min(int(attempt.get("quality_failures", 0) or 0), 18)
     if not targeting_fit:
         return penalty
     realised = attempt["rmsea"]
@@ -537,6 +678,22 @@ def _target_rmsea(spec: ModelSpec) -> float:
     if target.level is FitLevel.CUSTOM:
         return float(target.rmsea)
     return float(target.level.target_rmsea)
+
+
+def _pls_significance_check(alpha: float
+                            ) -> Callable[..., Tuple[bool, pd.DataFrame]]:
+    """The PLS-SEM half of the significance check of one draw."""
+    def check(dataset: GeneratedDataset, spec: ModelSpec
+              ) -> Tuple[bool, pd.DataFrame]:
+        from semsim.analysis import pls as pls_module
+        try:
+            point = pls_module.point_estimate(spec, dataset.model_frame)
+            table = quality_module.pls_significance(point, alpha)
+        except Exception:
+            return True, pd.DataFrame()
+        ok = bool(table.empty or (table["verdict"] == "pass").all())
+        return ok, table
+    return check
 
 
 def _default_estimator() -> Optional[Callable[..., Any]]:

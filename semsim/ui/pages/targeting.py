@@ -39,7 +39,7 @@ import pandas as pd
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QHeaderView, QLabel, QWidget
 
-from semsim.core.spec import FitLevel, Interaction, Path
+from semsim.core.spec import FitLevel, Interaction, Path, QualityLevel
 from semsim.ui import theme
 from semsim.ui.i18n import translator
 from semsim.ui.pages.base import Row, RowList, StagePage
@@ -176,6 +176,7 @@ class TargetingPage(StagePage):
         self._build_fit_card()
         self._build_thresholds_panel()
         self._build_significance_card()
+        self._build_quality_card()
         self._build_paths_card()
         self._build_calibration_section()
         self.scroll.add_stretch()
@@ -291,6 +292,97 @@ class TargetingPage(StagePage):
             self.alpha, self.target_power, self.null_coefficient,
             self.max_resamples, self.enforce_null,
         ]
+
+    # -- 2b. quality targets (CB-SEM and PLS-SEM) ------------------------ #
+
+    def _build_quality_card(self) -> None:
+        card = self.add_card("q.card")
+        banner = InfoBanner("q.explain")
+        card.add(banner)
+        self._banners.append((banner, "info"))
+
+        self.quality_cb = EnumCombo(QualityLevel, "quality")
+        self.quality_cb.value_changed.connect(lambda _v: self._on_quality())
+        card.add(Field("q.cb", self.quality_cb))
+
+        self.quality_pls = EnumCombo(QualityLevel, "quality")
+        self.quality_pls.value_changed.connect(lambda _v: self._on_quality())
+        card.add(Field("q.pls", self.quality_pls))
+
+        self.quality_pls_significance = TCheckBox("q.pls_significance")
+        self.quality_pls_significance.toggled.connect(
+            lambda _c: self._on_quality())
+        card.add(self.quality_pls_significance)
+
+        self.quality_rounds = int_spin(1, 30, 8)
+        self.quality_rounds.valueChanged.connect(lambda _v: self._on_quality())
+        card.add(Field("q.max_rounds", self.quality_rounds))
+
+        self.report_pls = TCheckBox("q.report_pls")
+        self.report_pls.toggled.connect(lambda _c: self._on_quality())
+        card.add(self.report_pls)
+
+        self.pls_bootstrap = int_spin(0, 10000, 1000)
+        self.pls_bootstrap.setSingleStep(100)
+        self.pls_bootstrap.valueChanged.connect(lambda _v: self._on_quality())
+        card.add(Field("q.pls_bootstrap", self.pls_bootstrap))
+
+        self._quality_criteria = TablePanel("q.criteria", max_rows=26)
+        card.add(self._quality_criteria)
+
+    def _quality_frame(self) -> pd.DataFrame:
+        from semsim.targeting import quality as quality_module
+        target = self.spec.quality_target
+        cb = quality_module.criteria("cb", target.cb)
+        pls = quality_module.criteria("pls", target.pls)
+        order = ["loading", "second_order", "outer_vif", "alpha", "cr",
+                 "rho_a", "rho_c", "ave", "reliability_max", "htmt",
+                 "inner_vif", "q2", "cmin_df", "cfi", "tli", "ifi", "nfi",
+                 "gfi", "agfi", "rmsea", "srmr", "rms_theta"]
+        rows = []
+        for key in order:
+            if key not in cb and key not in pls:
+                continue
+            rows.append({
+                "criterion": translator.t(f"q.c.{key}"),
+                "cb": _rule(key, cb.get(key)),
+                "pls": _rule(key, pls.get(key)),
+            })
+        if rows:
+            rows.insert(8, {"criterion": translator.t("q.c.fornell_larcker"),
+                            "cb": "√AVE > r" if cb else "",
+                            "pls": "√AVE > r" if pls else ""})
+        return pd.DataFrame(rows)
+
+    def _load_quality(self) -> None:
+        target = self.spec.quality_target
+        self.quality_cb.set_value(QualityLevel(target.cb))
+        self.quality_pls.set_value(QualityLevel(target.pls))
+        self.quality_pls_significance.setChecked(bool(target.pls_significance))
+        self.quality_rounds.setValue(int(target.max_rounds))
+        self.report_pls.setChecked(bool(self.spec.analysis.report_pls))
+        self.pls_bootstrap.setValue(int(self.spec.analysis.pls_bootstrap))
+        self._refresh_quality_table()
+
+    def _refresh_quality_table(self) -> None:
+        frame = self._quality_frame()
+        self._quality_criteria.set_frame(frame)
+        self._quality_criteria.setVisible(not frame.empty)
+        if not frame.empty:
+            _size_to_content(self._quality_criteria, len(frame) + 1)
+
+    def _on_quality(self) -> None:
+        target = self.spec.quality_target
+        target.cb = enum_value(self.quality_cb, QualityLevel, QualityLevel.OFF)
+        target.pls = enum_value(self.quality_pls, QualityLevel, QualityLevel.OFF)
+        target.pls_significance = bool(self.quality_pls_significance.isChecked())
+        target.max_rounds = int(self.quality_rounds.value())
+        self.spec.analysis.report_pls = bool(self.report_pls.isChecked())
+        self.spec.analysis.pls_bootstrap = int(self.pls_bootstrap.value())
+        on = target.pls is not QualityLevel.OFF
+        self.quality_pls_significance.setEnabled(on)
+        self._refresh_quality_table()
+        self.edit()
 
     # -- 3. per-path targets --------------------------------------------- #
 
@@ -548,6 +640,7 @@ class TargetingPage(StagePage):
         with self.quiet():
             self._load_fit()
             self._load_significance()
+            self._load_quality()
             self._rebuild_path_rows()
         self._thresholds.set_frame(self._threshold_frame())
         _size_to_content(self._thresholds, len(FIT_THRESHOLDS) + 1)
@@ -563,6 +656,7 @@ class TargetingPage(StagePage):
     def set_theme(self, name: str) -> None:
         super().set_theme(name)
         self._thresholds.set_theme(name)
+        self._quality_criteria.set_theme(name)
         self._calibration_table.set_theme(name)
         for banner, kind in self._banners:
             banner.set_kind(kind)
@@ -713,6 +807,19 @@ class TargetingPage(StagePage):
         target.max_resamples = int(self.max_resamples.value())
         target.enforce_null_paths = bool(self.enforce_null.isChecked())
         self.edit()
+
+
+def _rule(key: str, value: Any) -> str:
+    """A cut-off as a reviewer writes it: "≥ 0.70", "< 0.85"."""
+    if value is None:
+        return ""
+    from semsim.targeting.quality import _RULES
+    comparison = _RULES.get(key, ("<=" if key == "reliability_max" else ">=",
+                                  ""))[0]
+    if key == "reliability_max":
+        comparison = "<="
+    sign = {">=": "≥", "<=": "≤", ">": ">", "<": "<"}.get(comparison, "")
+    return f"{sign} {value:g}"
 
 
 __all__ = ["TargetingPage"]

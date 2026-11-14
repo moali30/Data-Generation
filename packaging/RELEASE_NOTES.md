@@ -1,8 +1,20 @@
 <div dir="rtl" align="right">
 
-## محرك محاكاة بيانات النمذجة بالمعادلات البنائية — الإصدار 1.8.0
+## محرك محاكاة بيانات النمذجة بالمعادلات البنائية — الإصدار 1.9.0
 
 ملف تنفيذي واحد لويندوز 64-بت. **لا يحتاج تثبيت Python ولا أي تبعيات** — نزّله وشغّله.
+
+### الجديد في 1.9.0
+
+- استهداف جودة CB-SEM (للتحليل في AMOS): تختار مستوى «مقبول» أو «جيد» أو «ممتاز»، والبرنامج بيعدّل البيانات لحد ما تعدّي كل معايير المستوى ده: التشبعات (ومعاها تشبعات الدرجة التانية)، ألفا كرونباخ، الثبات المركب CR، متوسط التباين المستخلص AVE، فورنيل-لاركر، HTMT، ومؤشرات المطابقة CMIN/DF وCFI وTLI وIFI وNFI وGFI وAGFI وRMSEA وSRMR.
+- استهداف جودة PLS-SEM (للتحليل في SmartPLS) بنفس المستويات: التشبعات الخارجية (.708 في المستوى الجيد)، VIF الخارجي، ألفا وrho_A وrho_C وAVE، فورنيل-لاركر وHTMT، VIF الداخلي، Q²، وSRMR وNFI وrms_theta. وكمان دلالة المسارات المطلوبة في PLS بالبوتستراب (اختياري، مفعّل افتراضيًا).
+- البرنامج بيحرّك القياس بس (تشبع كل سؤال في المجتمع، ومقدار سوء المطابقة المحقون)، وما بيلمسش المسارات اللي إنت حددتها. التشبعات بتتعدل بشكل غير متساوي (الأسئلة الضعيفة بترتفع أكتر والقوية بتنزل)، وبحد أقصى حوالين .92 للسؤال و.88 لتشبعات الدرجة التانية، والثبات ما بيعدّيش .95، عشان البيانات تفضل شبه البيانات المجموعة فعلًا مش مثالية.
+- المعايير اللي بتحددها خطة النموذج نفسها (HTMT بين متغيرين مخطط إنهم مرتبطين جدًا، VIF الداخلي، Q²) بتتعرض ومعاها السبب وإزاي تتصلح، من غير ما البرنامج يغيّر نموذجك عشانها. والمؤشرات اللي مستحيل توصل للمستوى المختار مع حجم العينة والنموذج ده (زي GFI في نموذج كبير بعينة صغيرة) بتتعلّم «غير قابلة للتحقيق» بدل ما البرنامج يفضل يحاول.
+- تحليل PLS-SEM كامل بعد كل تشغيل، بنفس المؤشرات اللي SmartPLS بيطلعها: التشبعات والأوزان الخارجية ودلالتها بالبوتستراب، ألفا وrho_A وrho_C وAVE، فورنيل-لاركر، HTMT وحده العلوي بالبوتستراب وHTMT2، التشبعات المتقاطعة، VIF الخارجي والداخلي، معاملات المسارات وf²، R² وR² المعدّل وQ² (blindfolding)، PLSpredict (مقارنة بالانحدار الخطي)، الآثار غير المباشرة ونوع الوساطة، الآثار الكلية، SRMR وd_ULS وd_G وNFI وrms_theta واختبار المطابقة التامة، VIF التداخل الكامل (لتحيز الطريقة الشائعة)، وGoF. بيدعم متغيرات الدرجة التانية (الطريقة ذات المرحلتين) والتفاعل. بياخد من 3 لـ 5 ثواني بـ 1000 عينة بوتستراب في أمثلة البرنامج، وممكن تقفله أو تغيّر عدد العينات من كارت الجودة.
+- تبويبين جداد في النتائج: «PLS-SEM» و«الجودة المستهدفة» (ملخص، الفحوص اللي ما عدّتش، كل الفحوص، وإيه اللي البرنامج عدّله)، وقسمين جداد في تقرير HTML. وكارت جديد في صفحة الاستهداف تختار منه المستويين، وجدول المعايير فيه بيتغير مع المستوى.
+- قالب الذكاء الاصطناعي: قسم جديد `quality_target` فيه `cb` و`pls` و`pls_significance`، و`project.seed` لتحديد البذرة: نفس الملف بنفس البذرة بيدي نفس البيانات بالظبط، وبذرة تانية بتدي عينة تانية من نفس المجتمع.
+- ألفا والثبات في نتائج CB-SEM بقوا بيتحسبوا بعد عكس الأسئلة المعكوسة الصياغة، زي ما الباحث بيعمل قبل ما يحسبهم.
+- المشاريع القديمة بتفتح زي ما هي واستهداف الجودة مقفول فيها. ولما يكون مقفول، البيانات المولّدة هي هي بالظبط زي 1.8.0 لنفس البذرة.
 
 ### الجديد في 1.8.0
 
@@ -138,9 +150,21 @@
 
 ---
 
-## SEM Data Simulation Engine — v1.8.0
+## SEM Data Simulation Engine — v1.9.0
 
 A single-file Windows 64-bit executable. **No Python installation, no dependencies** — download and run.
+
+### What's new in 1.9.0
+
+- CB-SEM quality targeting (for analysis in AMOS): choose Acceptable, Good or Excellent and the program adjusts the data until it passes every criterion of that level: loadings (second-order loadings too), Cronbach's alpha, composite reliability, AVE, Fornell-Larcker, HTMT, and the fit indices CMIN/DF, CFI, TLI, IFI, NFI, GFI, AGFI, RMSEA and SRMR.
+- PLS-SEM quality targeting (for analysis in SmartPLS) at the same levels: outer loadings (.708 at Good), outer VIF, alpha, rho_A, rho_C, AVE, Fornell-Larcker, HTMT, inner VIF, Q², SRMR, NFI and rms_theta, plus the requested significance of each path in PLS by bootstrap (optional, on by default).
+- Only the measurement moves (each item's population loading and the amount of injected misfit); the paths you planned are never touched. Loadings move unevenly (weak items rise most, strong ones fall), capped near .92 per item and .88 for second-order loadings, and reliability stays at or below .95, so the data still look collected rather than ideal.
+- Criteria the planned model itself decides (HTMT between constructs planned to correlate very strongly, inner VIF, Q²) are reported with the reason and what would fix them, without changing your model. Indices that cannot reach the chosen level at this sample and model size (GFI on a large model with a small sample, for example) are marked unreachable instead of being chased.
+- A full PLS-SEM assessment after every run, with the indicators SmartPLS reports: outer loadings and weights with bootstrap significance, alpha, rho_A, rho_C, AVE, Fornell-Larcker, HTMT with its bootstrap upper bound and HTMT2, cross-loadings, outer and inner VIF, path coefficients and f², R², adjusted R² and Q² (blindfolding), PLSpredict (against a linear model), specific indirect effects with the type of mediation, total effects, SRMR, d_ULS, d_G, NFI, rms_theta and the exact fit test, full-collinearity VIF (common method bias) and GoF. Second-order constructs (two-stage approach) and interactions are supported. It takes 3 to 5 seconds with 1,000 bootstrap samples on the built-in examples, and the quality card can turn it off or change the number of samples.
+- Two new results tabs, "PLS-SEM" and "Quality targets" (summary, failed checks, every check, and what the program adjusted), and two new sections in the HTML report. A new card on the targeting page sets both levels, with a criteria table that follows the level.
+- AI template: a new `quality_target` section (`cb`, `pls`, `pls_significance`) and `project.seed`: the same file with the same seed always gives the same data, and another seed gives another sample of the same population.
+- CB-SEM alpha and reliability in the results are computed after recoding reverse-worded items, as a researcher does before computing them.
+- Older projects open as they were, with quality targeting off. With it off, the generated data is exactly the same as in 1.8.0 for the same seed.
 
 ### What's new in 1.8.0
 
